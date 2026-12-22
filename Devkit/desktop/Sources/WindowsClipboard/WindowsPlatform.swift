@@ -1,7 +1,9 @@
 #if LOOM_PLATFORM_SERVICES
 import Foundation
 #if os(Windows)
+import CLoomHost
 import IsolatedProcess
+import PlatformWindows
 #endif
 import PlatformServices
 
@@ -10,12 +12,12 @@ public final class WindowsPlatform: PlatformServicing {
     public let pasteboard: PlatformPasteboard
     public let screens: PlatformScreens
     public let workspace: PlatformWorkspace
+    public let filePanels: PlatformFilePanels
     public var accessibility: PlatformAccessibility { base.accessibility }
     public var cursor: PlatformCursor { base.cursor }
     public var haptics: PlatformHaptics { base.haptics }
     public var sounds: PlatformSounds { base.sounds }
     public var notifications: PlatformNotifications { base.notifications }
-    public var filePanels: PlatformFilePanels { base.filePanels }
     public var sharing: PlatformSharing { base.sharing }
     public var application: PlatformApplication { base.application }
     public var input: PlatformInput { base.input }
@@ -36,8 +38,13 @@ public final class WindowsPlatform: PlatformServicing {
         workspace = WindowsWorkspace(base: base.workspace)
         #if os(Windows)
         screens = WindowsScreens()
+        filePanels = WindowsFilePanels(driver: HostFileDialogs()) { work in
+            DispatchQueue.main.async(execute: work)
+            loom_host_signal()
+        }
         #else
         screens = base.screens
+        filePanels = base.filePanels
         #endif
     }
 
