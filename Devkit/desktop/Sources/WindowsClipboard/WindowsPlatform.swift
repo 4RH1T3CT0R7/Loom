@@ -13,6 +13,7 @@ public final class WindowsPlatform: PlatformServicing {
     public let screens: PlatformScreens
     public let workspace: PlatformWorkspace
     public let filePanels: PlatformFilePanels
+    public let mediaControls: PlatformMediaControls
     public var accessibility: PlatformAccessibility { base.accessibility }
     public var cursor: PlatformCursor { base.cursor }
     public var haptics: PlatformHaptics { base.haptics }
@@ -23,7 +24,6 @@ public final class WindowsPlatform: PlatformServicing {
     public var input: PlatformInput { base.input }
     public var glass: PlatformGlassFactory { base.glass }
     public var mapSnapshots: PlatformMapSnapshots { base.mapSnapshots }
-    public var mediaControls: PlatformMediaControls { base.mediaControls }
     public var location: PlatformLocation { base.location }
     public var userVerification: PlatformUserVerification { base.userVerification }
     public var fonts: PlatformFonts { base.fonts }
@@ -38,15 +38,21 @@ public final class WindowsPlatform: PlatformServicing {
         workspace = WindowsWorkspace(base: base.workspace)
         #if os(Windows)
         screens = WindowsScreens()
-        filePanels = WindowsFilePanels(driver: HostFileDialogs()) { work in
-            DispatchQueue.main.async(execute: work)
-            loom_host_signal()
-        }
+        filePanels = WindowsFilePanels(driver: HostFileDialogs(), deliver: Self.onMain)
+        mediaControls = WindowsMediaControls(host: HostMediaControls())
         #else
         screens = base.screens
         filePanels = base.filePanels
+        mediaControls = base.mediaControls
         #endif
     }
+
+    #if os(Windows)
+    static func onMain(_ work: @escaping () -> Void) {
+        DispatchQueue.main.async(execute: work)
+        loom_host_signal()
+    }
+    #endif
 
     public func pasteboard(named name: String) -> PlatformPasteboard { base.pasteboard(named: name) }
     public func distanceString(meters: Double) -> String { base.distanceString(meters: meters) }

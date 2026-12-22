@@ -24,6 +24,8 @@ mod surface;
 mod text;
 #[cfg(target_os = "windows")]
 mod trace;
+#[cfg(target_os = "windows")]
+mod transport;
 mod window;
 #[cfg(target_os = "windows")]
 mod workspace;
