@@ -97,7 +97,7 @@ struct Track<Value: Blended> {
 
     mutating func aim(_ value: Value, _ curve: LoomCurve?, at time: Double) -> Value {
         if let start, time - start.time >= start.curve.delay + start.curve.duration { self.start = nil }
-        if value != target, let curve { start = (self.value(at: time), time, curve) }
+        if value != target { start = curve.map { (value: self.value(at: time), time: time, curve: $0) } }
         target = value
         return self.value(at: time)
     }
