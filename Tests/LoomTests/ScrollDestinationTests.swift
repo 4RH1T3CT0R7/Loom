@@ -25,7 +25,17 @@ final class ScrollDestinationTests: XCTestCase {
         }
 
         func destination(_ id: String, _ target: LoomScrollRequest.Target) throws -> (scroll: String, offset: CGFloat, sticks: Bool)? {
-            LoomScrollRequest(id: id, target: target, animated: true).destination(from: try element(id)).map { ($0.scroll.style.id, $0.offset, $0.sticksToBottom) }
+            LoomScrollRequest(id: id, target: target, animated: true).destination(from: try element(id), frame: frame).map { ($0.scroll.style.id, $0.offset, $0.sticksToBottom) }
+        }
+
+        private func frame(of element: Element) -> CGRect {
+            var frame = element.frame
+            var parent = element.layoutParent
+            while let next = parent {
+                frame = frame.offsetBy(dx: next.frame.minX - next.scrollOffset.x, dy: next.frame.minY - next.scrollOffset.y)
+                parent = next.layoutParent
+            }
+            return frame
         }
     }
 

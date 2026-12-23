@@ -47,7 +47,8 @@ final class ScrollActions {
         for request in pending {
             guard let target = find(request.id, session, size),
                   !sequence(first: target, next: { $0.parent }).contains(where: { $0.style.hidden }),
-                  let destination = request.destination(from: target), destination.offset.isFinite else { continue }
+                  let destination = request.destination(from: target),
+                  destination.offset.isFinite else { continue }
             let scroll = destination.scroll
             screen.endGlide()
             cancel(scroll)
@@ -87,7 +88,8 @@ final class ScrollActions {
         switch request.target {
         case .offset, .by: return nil
         case .anchor, .reveal:
-            guard let destination = request.destination(from: target), destination.scroll === scroll, destination.offset.isFinite else { return nil }
+            guard let destination = request.destination(from: target),
+                  destination.scroll === scroll, destination.offset.isFinite else { return nil }
             return clamp(scroll, destination.offset)
         }
     }
