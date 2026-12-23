@@ -303,3 +303,17 @@ fn a_gif_without_its_trailer_plays_every_complete_frame() {
     loom_media_close(cut);
     loom_media_close(whole);
 }
+
+#[test]
+fn a_video_with_wide_pixels_keeps_its_display_shape() {
+    let mut data = include_bytes!("../fixtures/sample.mp4").to_vec();
+    let ratio = data.windows(4).position(|name| name == b"pasp").unwrap() + 4;
+    for (across, down, width) in [(2u32, 1u32, 128), (1280, 1281, 64)] {
+        data[ratio..ratio + 4].copy_from_slice(&across.to_be_bytes());
+        data[ratio + 4..ratio + 8].copy_from_slice(&down.to_be_bytes());
+        let id = loom_media_open_bytes(data.as_slice().into());
+        assert_eq!((loom_media_width(id), loom_media_height(id)), (width, 48));
+        frame(id, 0.0);
+        loom_media_close(id);
+    }
+}
