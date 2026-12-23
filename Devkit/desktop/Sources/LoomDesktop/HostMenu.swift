@@ -706,6 +706,64 @@ final class HostMenu {
         self.done = nil
         done?(value)
     }
+
+    func accessNodes(for screen: Screen) -> [Access.Node] {
+        levels.indices.flatMap { index in levels[index].rows.indices.flatMap { accessNodes(of: $0, in: index, for: screen) } }
+    }
+
+    private func accessNodes(of row: Int, in index: Int, for screen: Screen) -> [Access.Node] {
+        let level = levels[index], item = level.rows[row].item, entry = item.entry
+        guard !entry.separator else { return [] }
+        func node(_ role: Access.Role, _ label: String, _ allowed: Access.Allowed = [], tile: Int = 0, picking choice: Value? = nil) -> Access.Node {
+            Access.Node(element: screen.runtime.root, screen: screen, part: UInt32(truncatingIfNeeded: tile << 24 | index << 16 | row), role: role, frame: level.frame(of: row), label: label,
+                        allowed: allowed.union(.reveal), panel: self) { [weak self] action, value in
+                self?.perform(action, value, on: item.id, at: index, row, picking: choice)
+            }
+        }
+        if !item.strip.isEmpty {
+            return zip(item.strip, level.stripTileRects(of: row, rightToLeft: rightToLeft)).enumerated().compactMap { tile, place in
+                guard place.0.id != .null else { return nil }
+                var button = node(.button, place.0.id.text.isEmpty ? place.0.source : place.0.id.text, .press, tile: tile, picking: place.0.id)
+                button.frame = place.1
+                return button
+            }
+        }
+        if let slider = item.slider {
+            var control = node(.slider, entry.title, [.adjust, .edit])
+            control.enabled = entry.enabled
+            control.range = (sliderValue(for: item, slider: slider), slider.min, slider.max)
+            return [control]
+        }
+        if entry.inert {
+            let title = item.follow.flatMap { suffix in latestSlide.map { Slider.formatTenths($0, suffix: suffix) } } ?? entry.title
+            return [node(.text, [title, item.detail].filter { !$0.isEmpty }.joined(separator: ", "))]
+        }
+        var command = node(.menuItem, entry.title, .press)
+        (command.value, command.help, command.enabled) = (item.detail, Self.shortcut(entry.key), entry.enabled)
+        command.on = isChecked(item) ? true : nil
+        command.focused = index == levels.count - 1 && level.selected == row
+        return [command]
+    }
+
+    private func perform(_ action: Access.Action, _ value: Double, on id: Value, at index: Int, _ row: Int, picking choice: Value?) {
+        guard levels.indices.contains(index), levels[index].rows.indices.contains(row), levels[index].rows[row].item.id == id else { return }
+        cancelTimers()
+        let item = levels[index].rows[row].item
+        switch action {
+        case .press:
+            if let choice { finish(choice) } else { activate(index, row, byPointer: item.entry.picksWithSubmenu) }
+        case .reveal: levels[index].reveal(row)
+        case .increment, .decrement, .edit:
+            guard let slider = item.slider, item.entry.enabled, action != .edit || value.isFinite else { return }
+            let shown = sliderValue(for: item, slider: slider), step = (slider.max - slider.min) / 20
+            let next = min(slider.max, max(slider.min, action == .edit ? value : action == .increment ? shown + step : shown - step))
+            guard next != shown else { return }
+            sliderValues[id] = next
+            latestSlide = next
+            onSlide?(item, slider, next, true)
+        default: break
+        }
+    }
 }
 
 extension Painter {
