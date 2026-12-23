@@ -77,6 +77,8 @@ final class Clock {
     var uptime: () -> Double = { Double(DispatchTime.now().uptimeNanoseconds) / 1e9 }
     private(set) var advanced = 0.0
     private var advancedAt: Double?
+    private var origin: Double?
+    var media: Double { (origin ?? uptime()) + advanced }
     var now: Double { advanced + (advancedAt.map { uptime() - $0 } ?? 0) }
     private var entries: [Entry] = []
     private var order = 0
@@ -100,6 +102,7 @@ final class Clock {
         if resumingFrames { frames.pause(for: time - advanced) }
         advanced = time
         advancedAt = uptime()
+        if origin == nil { origin = uptime() - advanced }
         let due = entries.filter { $0.due <= advanced }.sorted { ($0.due, $0.order) < ($1.due, $1.order) }
         entries.removeAll { $0.due <= advanced }
         frames.deliver(at: advanced, ordered: true)
