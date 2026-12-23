@@ -275,8 +275,9 @@ struct Canvas {
         let whole = t.area(picture)
         let (r, c) = shaped(rect, radii)
         guard r.width > 0, r.height > 0 else { return true }
+        let ink = tint?.packed ?? 0, unseen = tint != nil && ink & 0xff == 0
         return loom_image_paint(id, time, Float(r.left), Float(r.top), Float(r.width), Float(r.height), Float(whole.left), Float(whole.top), Float(whole.width), Float(whole.height),
-                                Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl), tint?.packed ?? 0, Float(alpha))
+                                Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl), ink, Float(unseen ? 0 : alpha)) || unseen
     }
 
     func blurred(_ id: UInt32, _ rect: CGRect, picture: CGRect, radius: Double, time: Double, tint: Ink?) -> Bool {
