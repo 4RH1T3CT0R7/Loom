@@ -115,8 +115,8 @@ final class Painter {
 
     func forEachShown(_ e: Element, backwards: Bool = false, _ body: (Element, Look) -> Bool) {
         let children = e.children
-        guard !e.isPager, !children.contains(where: { $0.style.zIndex != 0 }) else {
-            let sorted = Self.children(e)
+        guard !e.isPager, !children.contains(where: raises) else {
+            let sorted = ordered(e)
             for i in sorted.indices {
                 let c = sorted[backwards ? sorted.count - 1 - i : i]
                 if !body(c, look(c)) { return }
@@ -152,10 +152,18 @@ final class Painter {
         return offset == 0 ? Self.pose(e) : Affine.translation(Double(offset), 0).then(Self.pose(e))
     }
 
-    static func children(_ e: Element) -> [Element] {
-        func shown(_ c: Element) -> Bool { !c.style.hidden && !c.style.maskContent && e.hostsChosenAlternative(c) }
-        var children = e.isPager ? e.layoutChildren.filter { e.pageAttached($0) } : e.children
-        if !children.allSatisfy(shown) { children = children.filter(shown) }
+    private func raises(_ e: Element) -> Bool { e.style.zIndex != 0 || e.kind.isTransparent && e.children.contains(where: raises) }
+
+    private func gather(_ e: Element, into siblings: inout [Element]) {
+        let lifted = reorder.flatMap { $0.isLifted ? $0.loop : nil }
+        for c in e.children where !look(c).skipped && e.hostsChosenAlternative(c) {
+            if !c.kind.isTransparent || c.style.zIndex != 0 || c === lifted || e === lifted { siblings.append(c) } else { gather(c, into: &siblings) }
+        }
+    }
+
+    func ordered(_ e: Element) -> [Element] {
+        var children: [Element] = []
+        if e.isPager { children = e.layoutChildren.filter { e.pageAttached($0) && !look($0).skipped } } else { gather(e, into: &children) }
         guard children.contains(where: { $0.style.zIndex != 0 }) else { return children }
         return children.enumerated().sorted { ($0.element.style.zIndex, $0.offset) < ($1.element.style.zIndex, $1.offset) }.map(\.element)
     }
