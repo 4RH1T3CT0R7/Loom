@@ -471,6 +471,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         takeUpdates()
         keepElements()
         session.engine.scale = CGFloat(scale)
+        session.engine.holdsHiddenPages = false
         let viewport = CGSize(width: width, height: shown ? size.height : limit)
         var root = session.layout(in: viewport)
         let list = topList(root)

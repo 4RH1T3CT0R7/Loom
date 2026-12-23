@@ -47,7 +47,10 @@ final class ScrollActions {
         for request in pending {
             guard let target = find(request.id, session, size),
                   !sequence(first: target, next: { $0.parent }).contains(where: { $0.style.hidden }) else { continue }
-            if target.hiddenPage != nil { layOut(target, session, size) }
+            if target.hiddenPage != nil {
+                session.keptElements.append(target)
+                layOut(target, session, size)
+            }
             guard let destination = request.destination(from: target, goal: goal(target)),
                   destination.offset.isFinite else { continue }
             let scroll = destination.scroll

@@ -117,14 +117,16 @@ final class PagerTests: XCTestCase {
         return screen
     }
 
-    private func painted(_ screen: Screen, after seconds: Double) -> [String: CGFloat] {
-        var shown: [String: CGFloat] = [:]
+    private func painted(_ screen: Screen, after seconds: Double) -> [String: CGFloat] { places(screen, after: seconds).mapValues(\.minX) }
+
+    private func places(_ screen: Screen, after seconds: Double, in size: CGSize? = nil) -> [String: CGRect] {
+        var shown: [String: CGRect] = [:]
         screen.draw { name, canvas, rect in
-            shown[name] = canvas.t.bounds(rect).minX
+            shown[name] = canvas.t.bounds(rect)
             return true
         }
         time += seconds
-        screen.frame(size, scale: 1, time: time)
+        screen.frame(size ?? self.size, scale: 1, time: time)
         return shown
     }
 
@@ -352,27 +354,52 @@ final class PagerTests: XCTestCase {
 
     func testAPageThatChangedWhileClosedOpensUpToDate() throws {
         let screen = try open(Self.feed), wide = CGSize(width: 300, height: 200)
-        func rows(after seconds: Double) -> [String: CGRect] {
-            var rows: [String: CGRect] = [:]
-            screen.draw { name, canvas, rect in
-                rows[name] = canvas.t.bounds(rect)
-                return true
-            }
-            time += seconds
-            screen.frame(wide, scale: 1, time: time)
-            return rows
-        }
         for page in [1, 0] {
             screen.send("show", [.int(page)])
             _ = painted(screen, after: 0)
             _ = painted(screen, after: 1)
         }
         screen.send("grow")
-        XCTAssertEqual(rows(after: 0), [:])
+        XCTAssertEqual(places(screen, after: 0, in: wide), [:])
         screen.send("show", [.int(1)])
-        _ = rows(after: 0)
-        let shown = rows(after: 1)
+        _ = places(screen, after: 0, in: wide)
+        let shown = places(screen, after: 1, in: wide)
         for row in 0..<4 { XCTAssertEqual(shown["\(row)"], CGRect(x: 0, y: 60 * row, width: 300, height: 60)) }
+    }
+
+    func testAClosedListKeepsItsRowsAndItsPlaceWhenRowsComeIn() throws {
+        func list(_ rows: Range<Int>) -> Value { .list(rows.map { .int($0) }) }
+        for rows in [-1..<100, 0..<200, -1..<101] {
+            let screen = try open("""
+            state page = 1
+            state rows = []
+            state loaded = 0
+            state gone = 0
+            on show(p) { page = p }
+            Pager(selection: $page) {
+                Rect()
+                ScrollView { List(spacing: 0) {
+                    for i in rows key i { Media("\\(i)").fillWidth().frame(height: 50).onAppear { loaded += 1 }.onDisappear { gone += 1 } }
+                } }.fillWidth().fillHeight()
+            }.fillWidth().fillHeight()
+            """, ["rows": list(0..<100)])
+            func show(_ page: Int) {
+                screen.send("show", [.int(page)])
+                for seconds in [0.0, 1, 1] { _ = painted(screen, after: seconds) }
+            }
+            func counts() -> [Value?] { [screen.runtime.value(of: "loaded"), screen.runtime.value(of: "gone")] }
+            screen.scroll(CGPoint(x: 100, y: 100), dx: 0, dy: -1000, precise: true)
+            _ = painted(screen, after: 1)
+            XCTAssertEqual(places(screen, after: 1)["20"]?.minY, 0)
+            show(0)
+            let before = counts()
+            screen.runtime.set("rows", list(rows))
+            _ = painted(screen, after: 1)
+            XCTAssertEqual(counts(), before, "\(rows)")
+            show(1)
+            XCTAssertEqual(counts(), before, "\(rows)")
+            XCTAssertEqual(places(screen, after: 1)["20"]?.minY, 0, "\(rows)")
+        }
     }
 
     func testAStripAtItsEndKeepsThePage() throws {
