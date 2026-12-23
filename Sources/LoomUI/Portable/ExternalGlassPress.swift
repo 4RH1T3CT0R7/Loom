@@ -7,7 +7,7 @@ enum LoomExternalGlassPress {
         func visit(_ element: Element) -> Element? {
             if element.style.id == id {
                 if first == nil { first = element }
-                if hasHostedGlass(element) || LoomGlassTouchPlan.isInteractive(element) { return element }
+                if hasHostedGlass(element) || LoomGlassPressTarget.isInteractive(element) { return element }
             }
             for child in element.children {
                 if let glass = visit(child) { return glass }

@@ -187,15 +187,7 @@ final class LoomGlassTouch {
     }
 
     static func isInteractive(_ e: Element) -> Bool {
-        LoomGlassTouchPlan.isInteractive(e)
-    }
-
-    static func target(_ e: Element) -> Element? {
-        LoomGlassTouchPlan.target(e)
-    }
-
-    static func ancestorPressed(_ e: Element) -> Element? {
-        LoomGlassTouchPlan.ancestorPressed(e)
+        LoomGlassPressTarget.isInteractive(e)
     }
 
     static func transform(size: CGSize, tracking: Bool, stretch: CGPoint) -> CATransform3D {

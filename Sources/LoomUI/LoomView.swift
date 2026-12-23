@@ -3593,7 +3593,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func beginGlassPress(_ e: Element, _ p: CGPoint) {
         endGlassPress(animated: false)
-        switch LoomGlassTouchPlan.answer(to: e) {
+        switch LoomGlassPressTarget.answer(to: e) {
         case .nobody:
             return
         case .outside:

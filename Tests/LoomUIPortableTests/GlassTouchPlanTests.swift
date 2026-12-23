@@ -20,7 +20,7 @@ final class GlassTouchPlanTests: XCTestCase {
         var answers: [String: String] = [:]
         runtime.root.forEachDescendant { e in
             guard !e.style.id.isEmpty else { return }
-            switch LoomGlassTouchPlan.answer(to: e) {
+            switch LoomGlassPressTarget.answer(to: e) {
             case let .glass(glass): answers[e.style.id] = glass.style.id
             case .outside: answers[e.style.id] = "outside"
             case .nobody: answers[e.style.id] = "nobody"

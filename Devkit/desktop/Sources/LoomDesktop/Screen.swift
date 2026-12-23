@@ -1053,7 +1053,6 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         release(at: pressedPoint)
         pressedPoint = p
         pressStart = p
-        pressGlass(p)
         if let held = gesture?.last { drop(at: held, modifiers: modifiers) }
         pressedSpoiler = spoiler(at: p)
         if pressedSpoiler != nil {
@@ -1177,7 +1176,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return
         }
         if e.kind == .segments, !e.style.disabled { painter.holdTitles(e, at: local) }
-        if !selectingText, pressedLink == nil { painter.presses.begin(e, at: clock.now, reducesMotion: reducesMotion) }
+        if !selectingText, pressedLink == nil {
+            painter.presses.begin(e, at: clock.now, reducesMotion: reducesMotion)
+            pressGlass(e, p)
+        }
         if let action = e.style.onLongPress, !e.style.disabled, pressedLink == nil {
             longPress = clock.schedule(e.style.longPressDelay ?? 0.35) { [weak self, weak e] in
                 guard let self, let e, self.painter.pressed === e, !e.style.disabled, self.travel?.allowsLongPress(at: self.pressedPoint) == true else { return }
