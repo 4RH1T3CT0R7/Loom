@@ -17,7 +17,7 @@ use windows::{
     Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
     core::{HSTRING, Result},
 };
-use winsafe::{CoInitializeEx, MessageBeep, co};
+use winsafe::{MessageBeep, co};
 
 enum Step {
     Play(Vec<u8>, f32),
@@ -80,7 +80,6 @@ fn send(id: u32, step: Step) -> bool {
 
 #[ffi_export]
 pub fn loom_sound_audible() -> bool {
-    let _apartment = CoInitializeEx(co::COINIT::MULTITHREADED);
     loom_win32_shell::audible().unwrap_or(false)
 }
 
