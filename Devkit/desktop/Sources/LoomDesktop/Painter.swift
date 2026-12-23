@@ -51,6 +51,8 @@ final class Painter {
     var trusted = true
     var wall: () -> Double = { Date().timeIntervalSince1970 }
     var fireTimers: [Element] = []
+
+    var followsPointer = false
     var changingNodes: [Bool] = []
     var nativeControls: Set<NodeKind> = []
     private(set) var turn = 0
@@ -80,7 +82,8 @@ final class Painter {
         (showsGuarded, isGuarded) = (false, false)
         presses.removeSettled(at: time)
         fades.update(pressed: pressLook, at: time)
-        animations.begin(at: time, size: size)
+        animations.begin(at: time, size: size, tracking: followsPointer)
+        followsPointer = false
         tilts.begin(at: time, reducesMotion: reducesMotion)
         animations.reordered = reorder.flatMap { $0.isLifted ? $0.container : nil }
         turn &+= 1

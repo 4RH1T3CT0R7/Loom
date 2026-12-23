@@ -240,6 +240,17 @@ final class AnimationTests: XCTestCase {
         XCTAssertNil(resized.wake)
     }
 
+    func testAFrameThatFollowsThePointerStillFadesTheHoverColor() throws {
+        let stage = try box(".offset(x: x).hoverColor(\"#0000ff\").animation(duration: 1, curve: \"linear\")", state: "state x = 0")
+        try stage.paint(0)
+        stage.painter.hovered = stage.find("box")
+        stage.painter.followsPointer = true
+        let moved = try stage.paint(1, ["x": .int(100)]).look
+        XCTAssertEqual(moved.turn.x, 100)
+        XCTAssertEqual(moved.fill.ink, Ink(1, 0, 0))
+        XCTAssertEqual(try stage.paint(3).look.fill.ink, Ink(0, 0, 1))
+    }
+
     func testARecycledRowStartsWithItsOwnLook() throws {
         let stage = try Stage("""
         ScrollView { List(spacing: 0) { for row in range(400) key row {
