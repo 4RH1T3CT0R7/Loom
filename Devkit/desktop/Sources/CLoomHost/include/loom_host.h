@@ -52,6 +52,19 @@ float loom_text_line_width(uint32_t id, uint32_t line);
 float loom_text_x(uint32_t id, uint32_t line, uint32_t byte);
 LoomTextExtent loom_text_extent(uint32_t id, uint32_t line, uint32_t start, uint32_t end);
 uint32_t loom_text_byte(uint32_t id, uint32_t line, float x);
+typedef struct {
+    uint32_t id;
+    uint32_t count;
+} LoomTextPiece;
+
+typedef struct {
+    uint32_t line;
+    float left;
+    float right;
+} LoomTextPass;
+
+LoomTextPiece loom_text_piece(uint32_t id, uint32_t start, uint32_t end, bool token);
+LoomTextPass loom_text_pass(uint32_t id, uint32_t index);
 void loom_text_paint(uint32_t id, uint32_t line, float x, float baseline, float scale, float opacity, bool tinted, uint32_t color);
 
 void loom_clip_push(float x, float y, float w, float h);
@@ -402,6 +415,20 @@ void loom_monitors_list(void (*_Nonnull monitor)(const char *_Nonnull name, Loom
 void loom_input_observe(void (*_Nonnull received)(void));
 int64_t loom_idle_mutter(void);
 int64_t loom_idle_screen_saver(void);
+typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomSecretBytes;
+typedef struct { uint8_t *_Nonnull data; size_t length; } LoomSecretBuffer;
+void loom_secrets_argument(LoomSecretBytes bytes);
+bool loom_secrets_call(uint32_t operation);
+size_t loom_secrets_count(void);
+size_t loom_secrets_size(size_t index);
+bool loom_secrets_read(size_t index, LoomSecretBuffer bytes);
+void loom_secrets_finish(void);
+static inline void loom_secrets_give(const uint8_t *_Nonnull data, size_t length) {
+    loom_secrets_argument((LoomSecretBytes){data, length});
+}
+static inline bool loom_secrets_take(size_t index, uint8_t *_Nonnull data, size_t length) {
+    return loom_secrets_read(index, (LoomSecretBuffer){data, length});
+}
 #endif
 void loom_host_on_drop(void (*_Nonnull path)(const char *_Nonnull path), void (*_Nonnull change)(uint32_t kind, float x, float y));
 void loom_host_on_pinch(void (*_Nonnull change)(uint32_t kind, float x, float y, float magnification));
