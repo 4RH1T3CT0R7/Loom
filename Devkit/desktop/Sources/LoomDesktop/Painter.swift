@@ -352,7 +352,7 @@ final class Painter {
             if look.clips || scrolls {
                 func descend(_ clipped: Canvas, _ area: Area, source: Bool = false) {
                     var inner = clipped
-                    if scrolls { inner.t = clipped.t.moved(-e.scrollOffset.x.native, -e.scrollOffset.y.native) }
+                    if scrolls { (inner.t, inner.viewport) = (clipped.t.moved(-e.scrollOffset.x.native, -e.scrollOffset.y.native), c.place) }
                     let carried = animations.carried
                     if scrolls { animations.carried = animations.scrolled(e) }
                     drawChildren(e, inner, source ? area : visible.shared(area))
@@ -597,7 +597,10 @@ final class Painter {
         }
         if let ink, let mask = s.mask.fields, let id = stencil {
             let scale = max(1, mask["assetScale"]?.asDouble ?? 1)
-            slices(id, CGSize(width: Double(loom_image_width(id)) / scale, height: Double(loom_image_height(id)) / scale), mask["slice"]?.asString ?? "", c, bounds, ink)
+            let size = CGSize(width: Double(loom_image_width(id)) / scale, height: Double(loom_image_height(id)) / scale)
+            for (target, picture) in (LoomImagePlacement(mask["slice"]?.asString ?? "") ?? .fit).parts(of: size, in: bounds) {
+                _ = c.image(id, target, picture: picture, Radii(), time: time, tint: ink)
+            }
             return nil
         }
         if e.kind == .rect, fill(shader, e, c, bounds, radii, in: visible) { again(1.0 / 60) }
@@ -932,7 +935,7 @@ final class Painter {
 
     private func blursItself(_ e: Element) -> Bool {
         guard e.kind == .image, case .bitmap = images.art(e.style.image) else { return false }
-        return !e.style.contentMode.hasPrefix("slice") && !e.style.contentMode.hasPrefix("nine")
+        return LoomImagePlacement(e.style.contentMode)?.insets == nil
     }
 
     private func picture(_ e: Element, _ look: Look, _ c: Canvas, _ rect: CGRect, _ radii: Radii, blur: Double) {
@@ -968,14 +971,15 @@ final class Painter {
 
     func draw(_ name: String, _ c: Canvas, _ rect: CGRect, _ radii: Radii, mode: String, current: Ink, tint: Ink?, blur: Double = 0) {
         if art?(name, c, rect) == true { return }
+        let placement = LoomImagePlacement(mode) ?? .fit
         switch images.art(name) {
         case let .vector(vector, icon)?:
-            func body(_ c: Canvas) {
-                var c = c
-                let size = images.size(name) ?? vector.size
-                var placed = Self.placed(size, in: rect, mode: mode)
-                if mode == "stretch", size.width > 0, size.height > 0 {
-                    c.t = Affine.scale(Double(rect.width / size.width), Double(rect.height / size.height)).then(.translation(Double(rect.minX), Double(rect.minY))).then(c.t)
+            let size = images.size(name) ?? vector.size
+            func body(_ c: Canvas, _ picture: CGRect) {
+                var c = c, placed = picture
+                let x = picture.width / size.width, y = picture.height / size.height
+                if size.width > 0, size.height > 0, abs(x - y) > 1e-9 {
+                    c.t = Affine.scale(Double(x), Double(y)).then(.translation(Double(picture.minX), Double(picture.minY))).then(c.t)
                     placed = CGRect(origin: .zero, size: size)
                 }
                 if let base = icon.base {
@@ -990,13 +994,18 @@ final class Painter {
                 }
                 c.vector(vector, placed, current: current, tint: tint ?? icon.tint.flatMap { ColorRef(string: $0) }.map { palette.ink($0, "text") })
             }
-            if mode == "fill" || mode == "center" { c.clipping(rect, radii, body) } else { body(c) }
+            let parts = parts(placement, of: size, in: rect, on: c)
+            switch placement {
+            case .fit, .stretch: parts.forEach { body(c, $0.picture) }
+            default: c.clipping(rect, radii) { c in parts.forEach { part in c.clipping(part.target, Radii()) { body($0, part.picture) } } }
+            }
         case let .bitmap(id, scale)?:
             let size = CGSize(width: Double(loom_image_width(id)) / scale, height: Double(loom_image_height(id)) / scale)
-            let soft = blur > 0 && !mode.hasPrefix("slice") && !mode.hasPrefix("nine") && c.blurred(id, rect, picture: Self.placed(size, in: rect, mode: mode), radius: blur, time: time, tint: tint)
-            if mode.hasPrefix("slice") || mode.hasPrefix("nine"), size.width > 0 {
-                slices(id, size, mode, c, rect, tint)
-            } else if !soft, !c.image(id, rect, picture: Self.placed(size, in: rect, mode: mode), radii, time: time, tint: tint) {
+            let parts = parts(placement, of: size, in: rect, on: c), sliced = placement.insets != nil
+            let soft = blur > 0 && !sliced && c.blurred(id, rect, picture: parts[0].picture, radius: blur, time: time, tint: tint)
+            if sliced, size.width > 0 {
+                c.clipping(rect, radii) { c in parts.forEach { _ = c.image(id, $0.target, picture: $0.picture, Radii(), time: time, tint: tint) } }
+            } else if !soft, !c.image(id, parts[0].target, picture: parts[0].picture, radii, time: time, tint: tint) {
                 placeholder(name, c, rect, radii)
             }
             if loom_image_duration(id) > 0, loom_image_frame_count(id) > 1 { again(1.0 / 60) }
@@ -1029,29 +1038,10 @@ final class Painter {
         return Self.takesState(e) && holds(e)
     }
 
-    private static func placed(_ size: CGSize, in rect: CGRect, mode: String) -> CGRect {
-        guard size.width > 0, size.height > 0, mode != "stretch" else { return rect }
-        let fit = min(rect.width / size.width, rect.height / size.height), fill = max(rect.width / size.width, rect.height / size.height)
-        let k = mode == "fill" ? fill : mode == "center" || mode == "original" ? 1 : fit
-        return CGRect(x: rect.midX - size.width * k / 2, y: rect.midY - size.height * k / 2, width: size.width * k, height: size.height * k)
-    }
-
-    private func slices(_ id: UInt32, _ size: CGSize, _ mode: String, _ c: Canvas, _ rect: CGRect, _ tint: Ink?) {
-        let v = mode.drop { !$0.isNumber }.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap { Double($0) }.map { CGFloat($0) }
-        let insets = v.count == 4 ? v : v.count == 2 ? [v[0], v[1], v[0], v[1]] : Array(repeating: v.first ?? 0, count: 4)
-        let left = min(insets[1], size.width), right = min(insets[3], size.width - left), top = min(insets[0], size.height), bottom = min(insets[2], size.height - top)
-        let sx = [0, left, size.width - right, size.width], sy = [0, top, size.height - bottom, size.height]
-        let dx = [rect.minX, rect.minX + left, rect.maxX - right, rect.maxX], dy = [rect.minY, rect.minY + top, rect.maxY - bottom, rect.maxY]
-        for row in 0..<3 {
-            for column in 0..<3 {
-                let w = sx[column + 1] - sx[column], h = sy[row + 1] - sy[row]
-                let part = CGRect(x: dx[column], y: dy[row], width: dx[column + 1] - dx[column], height: dy[row + 1] - dy[row])
-                guard w > 0, h > 0, part.width > 0, part.height > 0 else { continue }
-                let kx = part.width / w, ky = part.height / h
-                let picture = CGRect(x: part.minX - sx[column] * kx, y: part.minY - sy[row] * ky, width: size.width * kx, height: size.height * ky)
-                _ = c.image(id, part, picture: picture, Radii(), time: time, tint: tint)
-            }
-        }
+    private func parts(_ placement: LoomImagePlacement, of size: CGSize, in rect: CGRect, on c: Canvas) -> [(target: CGRect, picture: CGRect)] {
+        guard case let .viewport(attached) = placement else { return placement.parts(of: size, in: rect) }
+        guard let viewport = c.viewport, let back = c.place.inverse else { return [(rect, rect)] }
+        return [(rect, viewport.then(back).bounds(attached))]
     }
 
     private static let pairs: [(UInt32, UInt32)] = [(0xff885e, 0xff516a), (0xffcd6a, 0xffa85c), (0x82b1ff, 0x665fff), (0xa0de7e, 0x54cb68), (0x53edd6, 0x28c9b7), (0x72d5fd, 0x2a9ef1), (0xe0a2f3, 0xd669ed)]
@@ -1116,7 +1106,7 @@ final class Painter {
             return
         }
         let size = CGSize(width: Double(loom_image_width(id)), height: Double(loom_image_height(id)))
-        if !c.image(id, rect, picture: Self.placed(size, in: rect, mode: e.style.contentMode.isEmpty ? "fill" : e.style.contentMode), radii, time: time, tint: palette.ink(e.style.tint)) {
+        if !c.image(id, rect, picture: (LoomImagePlacement(e.style.contentMode) ?? .fill).rect(of: size, in: rect), radii, time: time, tint: palette.ink(e.style.tint)) {
             placeholder(name, c, rect, radii)
         }
         if loom_image_duration(id) > 0, loom_image_frame_count(id) > 1 { again(1.0 / 60) }
