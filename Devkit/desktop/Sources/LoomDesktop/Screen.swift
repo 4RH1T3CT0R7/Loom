@@ -1214,7 +1214,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if !selectingText, pressedLink == nil {
             painter.presses.begin(e, at: clock.now, reducesMotion: reducesMotion)
             painter.ripples.begin(e, at: local, time: clock.now)
-            pressGlass(e, p)
+            if painter.pressed === e { pressGlass(e, p) }
         }
         if let action = e.style.onLongPress, !e.style.disabled, pressedLink == nil {
             longPress = clock.schedule(e.style.longPressDelay ?? 0.35) { [weak self, weak e] in
