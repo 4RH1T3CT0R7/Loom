@@ -145,6 +145,7 @@ final class ConfirmDialogTests: XCTestCase {
     }
 
     func testALongQuestionEndsAboveTheButtons() throws {
+        prepareDesktopText()
         let long = Array(repeating: "You will not receive new messages.", count: 6).joined(separator: " ")
         let screen = try open(#"ui.confirm("agreed", "Leave the group?", "\#(long)", "Leave the group", false, "Stay a while longer")"#)
         for height in [400.0, 240] {

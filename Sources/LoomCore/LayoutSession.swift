@@ -31,11 +31,31 @@ public final class LoomLayoutSession {
         appearances?.update(runtime, engine: engine) ?? false
     }
 
-    public func layout(in viewport: CGSize) -> Element {
+    public func size(maxWidth: CGFloat) -> CGSize {
+        prepareLayout()
+        _ = update()
+        while visibleRowsOnly, realizeFirstRows() { _ = update() }
+        return engine.rootSize(runtime.root, in: CGSize(width: LoomChildDocumentPolicy.measurementWidth(maxWidth), height: .infinity))
+    }
+
+    private func realizeFirstRows() -> Bool {
+        var changed = false
+        for rows in runtime.lazyForEaches where rows.rowCount > 0 && rows.estimatedRowHeight == 0 && rows.realizedSpan == nil && !rows.isConcealed {
+            if engine.holdsHiddenPages, rows.hiddenPage != nil { continue }
+            if runtime.realize(rows, row: 0) != nil { changed = true }
+        }
+        return changed
+    }
+
+    private func prepareLayout() {
         if let layoutScale, layoutScale != engine.scale {
             runtime.root.invalidateSubtreeLayout()
         }
         layoutScale = engine.scale
+    }
+
+    public func layout(in viewport: CGSize) -> Element {
+        prepareLayout()
         asked = nil
         let result = update()
         let visible = visibleRowsByScroll()
@@ -141,8 +161,7 @@ public final class LoomLayoutSession {
 
     private func realizeVisibleRows(in viewport: CGSize) -> Bool {
         var changed = false
-        for rows in runtime.lazyForEaches where rows.rowCount > 0 && !rows.isConcealed {
-            if engine.holdsHiddenPages, rows.hiddenPage != nil { continue }
+        for rows in runtime.lazyForEaches where rows.rowCount > 0 && !rows.isConcealed && !isHeld(rows) {
             let window = RowWindow(rows, in: viewport)
             let offsets = window == nil ? [CGFloat](repeating: 0, count: rows.rowCount) : rows.rowOffsets
             let limit = window.map { $0.top + $0.length * 1.5 } ?? 0
@@ -160,10 +179,12 @@ public final class LoomLayoutSession {
         return changed
     }
 
+    private func isHeld(_ rows: Element) -> Bool { engine.holdsHiddenPages && rows.lazyState.isRegisteredLazyList && rows.hiddenPage != nil }
+
     private func releaseDistantRows(in viewport: CGSize) -> Bool {
         var kept: Set<ObjectIdentifier>?
         var changed = false
-        for rows in runtime.lazyForEaches where !rows.isConcealed {
+        for rows in runtime.lazyForEaches where !rows.isConcealed && !isHeld(rows) {
             guard let window = RowWindow(rows, in: viewport), let span = rows.realizedSpan else { continue }
             let first = window.firstBuiltRow(from: window.top - window.length * 1.5)
             let end = max(first, rows.rowOffsets.upperBound(of: window.top + window.length * 2.5))
@@ -227,8 +248,8 @@ public final class LoomLayoutSession {
     private static let anchorCandidateLimit = 160
 
     private func recordPlacedRows(in viewport: CGSize) {
-        placedRows.removeAll(keepingCapacity: true)
-        for rows in runtime.lazyForEaches where !rows.isConcealed && !rows.isHorizontalOrNested {
+        placedRows.removeAll { !isHeld($0.rows) }
+        for rows in runtime.lazyForEaches where !rows.isConcealed && !rows.isHorizontalOrNested && !isHeld(rows) {
             guard let window = RowWindow(rows, in: viewport), window.length.isFinite, let scroll = window.scroll else { continue }
             let offsets = rows.rowOffsets, heights = rows.rowHeightList, sticks = headers.mayStick(rows), isGrid = rows.isLazyGrid
             for row in rows.children {
@@ -248,7 +269,7 @@ public final class LoomLayoutSession {
             let offset = placed.scroll.scrollOffset.y, top = placed.position + placed.translation
             guard offset > 0.5 || placed.scroll.anchorsBottom, placed.height > 0.5,
                   top + placed.height > offset + 0.5, top < offset + placed.scroll.frame.height,
-                  !placed.isSticky || top >= offset + placed.scroll.contentInsetTop else { continue }
+                  !placed.isSticky || top >= offset + placed.scroll.contentInsetTop, !isHeld(placed.rows) else { continue }
             if visible.count == 1 && visible[0].scroll === placed.scroll {
                 visible[0].append(placed, top: top)
             } else if visible.isEmpty {
@@ -494,6 +515,6 @@ private extension Element {
             i += 1
         }
         guard !sorted else { return }
-        storedChildren.sort { ($0.locals.last?.asInt ?? 0) < ($1.locals.last?.asInt ?? 0) }
+        storedChildren = storedChildren.sorted { ($0.locals.last?.asInt ?? 0) < ($1.locals.last?.asInt ?? 0) }
     }
 }

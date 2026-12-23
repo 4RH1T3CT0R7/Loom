@@ -512,11 +512,6 @@ pub(super) fn read(
             (6, len) if len >= 60 && len == 60 + 4 * word(p, 56) as usize => {
                 path = Some(changes.paths.lookup(&resources.paths, p)?);
             }
-            (76, len) if len >= 36 && len == 36 + 8 * word(p, 32) as usize => {
-                ensure!(word(p, 32) <= 128, "too many arcs");
-                check_floats(&p[..24])?;
-                check_floats(&p[36..])?;
-            }
             (21, 44) => {
                 check_floats(&p[16..])?;
                 text = Some(changes.texts.lookup(&resources.texts, p)?);
@@ -577,23 +572,31 @@ pub(super) fn read(
             {
                 let Changes { glyphs, texts, .. } = changes;
                 texts.replace(&resources.texts, p, || {
-                    p[20..]
-                        .as_chunks::<20>()
-                        .0
-                        .iter()
-                        .map(|spot| {
-                            check_floats(&spot[8..16])?;
-                            let (_, mask) = glyphs
-                                .get(&resources.glyphs, wide(spot, 0))
-                                .context("missing glyph")?;
-                            Ok(Glyph {
-                                mask: mask.clone(),
-                                x: scalar(spot, 8),
-                                y: scalar(spot, 12),
-                                color: rgba(word(spot, 16)).into(),
-                            })
-                        })
-                        .collect()
+                    let spots = p[20..].as_chunks::<20>().0;
+                    let mut run = Vec::with_capacity(spots.len());
+                    let mut previous = None;
+                    for spot in spots {
+                        check_floats(&spot[8..16])?;
+                        let (_, mask) = glyphs
+                            .get(&resources.glyphs, wide(spot, 0))
+                            .context("missing glyph")?;
+                        let ink = word(spot, 16);
+                        let color = match previous {
+                            Some((last, color)) if last == ink => color,
+                            _ => {
+                                let color = rgba(ink).into();
+                                previous = Some((ink, color));
+                                color
+                            }
+                        };
+                        run.push(Glyph {
+                            mask: mask.clone(),
+                            x: scalar(spot, 8),
+                            y: scalar(spot, 12),
+                            color,
+                        });
+                    }
+                    Ok(run.into())
                 })?;
                 continue;
             }

@@ -210,7 +210,50 @@ final class TabGroupStretchTests: XCTestCase {
             XCTAssertEqual(glow.bigGlowLevel, big, accuracy: 1e-4)
             XCTAssertEqual(glow.glowLevel, little, accuracy: 1e-4)
             XCTAssertEqual(glow.glowBaseSize, side)
-            XCTAssertEqual(glow.glowLimit, 1)
+            XCTAssertEqual(glow.glowLimit, MetalGlassPress.glowClamp)
+            XCTAssertTrue(glow.glowIsWhite)
+            XCTAssertEqual(glow.dragGlowDistance, 50)
+        }
+    }
+
+    func testTabLensOutlineIsTwoPixelsWideAndItsFringesAreMirrored() throws {
+        let frame = CGRect(x: 40, y: 10, width: 120, height: 86)
+        for (scale, offset) in [(1.0, -1.0), (2, -1), (3, -2.0 / 3)] {
+            let lens = try XCTUnwrap(MetalGlassControlScenes.lens(frame: frame, canvas: [300, 120], scale: scale))
+            let tabs = try XCTUnwrap(MetalGlassControlScenes.lens(frame: frame, canvas: [300, 120], scale: scale, followsTabs: true))
+            XCTAssertEqual(try XCTUnwrap(tabs.inputs.numbers["KeyFillHighlightEffectOffset"]), offset, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(lens.inputs.numbers["KeyFillHighlightEffectOffset"]), -1, accuracy: 1e-9)
+            XCTAssertLessThan(try XCTUnwrap(lens.foreground).aberrationAmount, 0)
+            XCTAssertEqual(try XCTUnwrap(tabs.foreground).aberrationAmount, -(try XCTUnwrap(lens.foreground).aberrationAmount))
+        }
+    }
+
+    func testTabLensSourceCoversItsSurroundingsInsideTheRoot() {
+        for (x, width) in [(224.0, 896.0), (188, 960), (302, 640), (0.5, 640)] {
+            let lens = CGRect(x: x, y: 161.6, width: 97, height: 72.7)
+            XCTAssertEqual(MetalGlassPress.tabLensSourceSize(lens: lens, canvas: [402, 250], scale: 3), CGSize(width: width, height: 640))
+        }
+        let outside = CGRect(x: 900, y: 0, width: 97, height: 72.7)
+        XCTAssertEqual(MetalGlassPress.tabLensSourceSize(lens: outside, canvas: [402, 250], scale: 3), MetalGlassPress.lensSourceSize(lens: outside, scale: 3))
+    }
+
+    func testIconsInTheTabLensBendTwiceTowardsItsEdge() throws {
+        let lens = CGRect(x: 40, y: 10, width: 93, height: 70)
+        let steps = GlassSegmentedPasses.Displacement.icons(lens: lens, canvas: [300, 120], scale: 2, progress: 0.5, growth: 1)
+        XCTAssertEqual(steps.map(\.amount), [-17.5, -14])
+        XCTAssertEqual(steps.count, 2)
+        for step in steps { XCTAssertEqual(step.height, 11.2, accuracy: 1e-9) }
+        XCTAssertEqual(steps.map { $0.scene.elements[0].gradientOvalization }, [0.5, 0])
+        XCTAssertTrue(GlassSegmentedPasses.Displacement.icons(lens: lens, canvas: [300, 120], scale: 2, progress: 0, growth: 1).isEmpty)
+    }
+
+    func testBarGlowSpotIsWhiteAndAControlKeepsItsTint() throws {
+        let frame = CGRect(x: 0, y: 0, width: 360, height: 62)
+        for white in [true, false] {
+            var state = MetalGlassPress.State(scale: 1, glowCenter: CGPoint(x: 180, y: 31), glowSize: 93, glowOpacity: 0.28, bigGlowOpacity: 0.84, active: true)
+            state.glowIsWhite = white
+            let spot = try XCTUnwrap(MetalGlassVibrant.glows(state, shape: frame, map: { $0 }, scale: 1, radius: 31, dark: true).last)
+            XCTAssertEqual(spot.matrix, white ? MetalGlassPress.whiteGlowMatrix : MetalGlassPress.littleGlowMatrixDark)
         }
     }
 }

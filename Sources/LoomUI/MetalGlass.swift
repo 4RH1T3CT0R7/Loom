@@ -235,6 +235,12 @@ final class LoomMetalGlassGroup {
         drawState.invalidate()
     }
 
+    private static func growth(of glass: LoomMetalGlass, frame: CGRect) -> CGFloat {
+        if let scale = glass.pressState?.scale, scale != 1 { return CGFloat(scale) }
+        guard glass.press != nil, let bounds = glass.layer?.bounds, bounds.width > 0, bounds.height > 0 else { return 1 }
+        return min(frame.width / bounds.width, frame.height / bounds.height)
+    }
+
     static func rootFrame(_ layer: CALayer, in root: CALayer, live: Bool) -> CGRect {
         if live, let p = layer.presentation(), let r = root.presentation() { return p.convert(p.bounds, to: r) }
         return layer.convert(layer.bounds, to: root)
@@ -288,7 +294,7 @@ final class LoomMetalGlassGroup {
             guard let l = g.layer else { continue }
             let frame = Self.rootFrame(l, in: root, live: live)
             guard GlassSceneLayout.usable(frame) else { continue }
-            let radius = g.look.radius * CGFloat(g.pressState?.scale ?? 1)
+            let radius = g.look.radius * Self.growth(of: g, frame: frame)
             if grouped, l.bounds.width > 0, l.bounds.height > 0 {
                 let r = GlassSceneLayout.radius(radius, in: l.bounds)
                 let outline = g.path ?? CGPath(roundedRect: l.bounds, cornerWidth: r, cornerHeight: r, transform: nil)
@@ -308,9 +314,10 @@ final class LoomMetalGlassGroup {
             }
             layout.add(frame, radius: radius)
         }
+        let growth = first.layer.map { Double(Self.growth(of: first, frame: Self.rootFrame($0, in: root, live: live))) } ?? 1
         guard owner.superlayer != nil,
               let (core, group) = layout.plan(size: root.bounds.size, scale: Double(scale), gamma: gamma,
-                                              pressScale: first.pressState?.scale ?? 1, members: members.count) else { return nil }
+                                              pressScale: growth, members: members.count) else { return nil }
         var plan = Plan(core)
         if layout.single, layout.look.contentLensing, let layer = first.layer {
             let lens = core.lens(frame: Self.rootFrame(layer, in: root, live: live), bounds: layer.bounds)
@@ -1420,7 +1427,8 @@ final class LoomMetalGlassPipelines {
     }
 
     func encode(_ plan: LoomMetalGlassGroup.Plan, source: MTLTexture, out: MTLTexture, commandBuffer cb: MTLCommandBuffer,
-                foregroundAspect: Double? = nil, layerOpacity: Double? = nil, content: (MTLTexture, CGRect)? = nil, beforeRim: ((MTLCommandBuffer) -> Bool)? = nil) -> Bool {
+                foregroundAspect: Double? = nil, layerOpacity: Double? = nil, content: (MTLTexture, CGRect)? = nil, afterBody: ((MTLCommandBuffer) -> Bool)? = nil,
+                beforeRim: ((MTLCommandBuffer) -> Bool)? = nil) -> Bool {
         let scene = plan.scene
         guard scene.renderOptions.drawGlass, !scene.elements.isEmpty else { return beforeRim?(cb) ?? true }
         let W = out.width, H = out.height
@@ -1434,7 +1442,7 @@ final class LoomMetalGlassPipelines {
             guard let o = layerOpacity, let b = layerBefore else { return true }
             return controlPass(cb, out, "gc_mix_frag", canvas: CGSize(width: W, height: H), params: [Float(o)], texture: b)
         }
-        if let o = layerOpacity, o < 1, content == nil, plan.sdfPath == nil, plan.sdfGroup.isEmpty {
+        if let o = layerOpacity, o < 1, content == nil, afterBody == nil, plan.sdfPath == nil, plan.sdfGroup.isEmpty {
             return encodeGroup(plan, source: source, out: out, commandBuffer: cb, foregroundAspect: foregroundAspect, opacity: o, beforeRim: beforeRim)
         }
         guard let pyr = buildPyramid(plan, source: source, commandBuffer: cb), open() else { return false }
@@ -1483,6 +1491,7 @@ final class LoomMetalGlassPipelines {
         let gamma = scene.renderOptions.targetGamma
         if let t = scene.tint, !stage(frag("tint_frag"), MetalGlassTintPacker.pack(t, gamma: gamma, offscreen8: true)) { return false }
         if let f = scene.contentFill, !stage(frag("tint_frag"), MetalGlassTintPacker.pack(f, gamma: gamma)) { return false }
+        if let afterBody, !afterBody(cb) { return false }
         if let f = scene.foreground, let (tex, rect) = content {
             let fp = MetalGlassForegroundPacker.pack(f, scale: scene.scale, width: tex.width, height: tex.height,
                                                      content: rect.offsetBy(dx: plan.canvas.minX, dy: plan.canvas.minY))
@@ -2127,28 +2136,41 @@ extension LoomGlassSegmentedControl {
 
 @available(macOS 10.14, *)
 extension LoomMetalGlassPipelines {
-    private func warp(_ cb: MTLCommandBuffer, _ out: MTLTexture, plan: LoomMetalGlassGroup.Plan, lens: CGRect, platter: CGRect, canvas: [Double], scale: Double, progress: Double) -> Bool {
-        guard let warp = GlassSegmentedPasses.Displacement(lens: lens, canvas: canvas, scale: scale, progress: progress),
-              var base = MetalGlassControlScenes.lens(frame: platter, canvas: canvas, scale: scale) else { return true }
+    private func warp(_ cb: MTLCommandBuffer, _ out: MTLTexture, plan: LoomMetalGlassGroup.Plan, lens: CGRect, canvas: [Double], scale: Double, progress: Double) -> Bool {
+        guard let warp = GlassSegmentedPasses.Displacement(lens: lens, canvas: canvas, scale: scale, progress: progress) else { return true }
         var scene = warp.scene
-        let origin = [Double(plan.originPixels[0]), Double(plan.originPixels[1])]
-        base.originPx = origin
-        scene.originPx = origin
-        guard let clip = clipped(cb, out, plan: plan, scene: base), let snap = snapshot(cb, out, role: "control.snap") else { return false }
+        scene.originPx = [Double(plan.originPixels[0]), Double(plan.originPixels[1])]
+        guard let snap = snapshot(cb, out, role: "control.snap") else { return false }
         let saved = gcOrigin
         gcOrigin = [Float(plan.originPixels[0]), Float(plan.originPixels[1]), Float(scale)]
         defer { gcOrigin = saved }
         return controlPass(cb, out, "gc_displace_native_frag", canvas: CGSize(width: canvas[0], height: canvas[1]), params: warp.parameters(scale: scale), texture: snap,
-                           texture1: clip, uniforms: MetalGlassPacker.pack(scene: scene, capture: plan.pyramid.geometry))
+                           texture1: snap, uniforms: MetalGlassPacker.pack(scene: scene, capture: plan.pyramid.geometry))
     }
 
-    func lensContent(_ plan: LoomMetalGlassGroup.Plan, rect: CGRect, canvas: [Double], scale: Double, progress: Double, dark: Bool, items: (texture: MTLTexture, platter: CGRect)? = nil) -> (MTLCommandBuffer, MTLTexture) -> Bool {
-        let local = CGRect(x: rect.minX - plan.canvas.minX, y: rect.minY - plan.canvas.minY, width: rect.width, height: rect.height)
+    private func bend(_ icons: MTLTexture, _ cb: MTLCommandBuffer, onto out: MTLTexture, plan: LoomMetalGlassGroup.Plan, lens: CGRect, canvas: [Double], scale: Double,
+                      progress: Double, growth: Double) -> Bool {
+        let steps = GlassSegmentedPasses.Displacement.icons(lens: lens, canvas: canvas, scale: scale, progress: progress, growth: growth)
+        guard steps.count == 2, let middle = cached("control.bent", out.width, out.height, out.pixelFormat), let solid = snapshot(cb, out, role: "control.snap") else { return false }
+        return zip(steps, [(icons, middle), (middle, out)]).allSatisfy { step, textures in
+            var scene = step.scene
+            scene.originPx = [Double(plan.originPixels[0]), Double(plan.originPixels[1])]
+            return controlPass(cb, textures.1, "gc_displace_native_frag", canvas: CGSize(width: canvas[0], height: canvas[1]), params: step.parameters(scale: scale), texture: textures.0,
+                               texture1: solid, uniforms: MetalGlassPacker.pack(scene: scene, capture: plan.pyramid.geometry), clears: textures.1 === middle)
+        }
+    }
+
+    func lensContent(_ plan: LoomMetalGlassGroup.Plan, rect: CGRect, canvas: [Double], scale: Double, progress: Double, dark: Bool, items: (texture: MTLTexture, icons: MTLTexture?, growth: Double)? = nil) -> (MTLCommandBuffer, MTLTexture) -> Bool {
         let pillOffset = dark ? 0.08 : -0.08
         return { cb, out in
             if let items {
-                guard self.warp(cb, out, plan: plan, lens: rect, platter: items.platter, canvas: canvas, scale: scale, progress: progress),
+                guard self.warp(cb, out, plan: plan, lens: rect, canvas: canvas, scale: scale, progress: progress),
                       self.over(cb, [(items.texture, MetalGlassPlacement(x: 0, y: 0, clip: nil))], onto: out) else { return false }
+            }
+            var icons = items?.icons
+            if let flat = icons, LoomGlassBackends.shared.gpui != nil {
+                guard self.over(cb, [(flat, MetalGlassPlacement(x: 0, y: 0, clip: nil))], onto: out) else { return false }
+                icons = nil
             }
             if self.drawsGPUI(plan, over: out, commandBuffer: cb, build: {
                 $0.lens(rect: rect, canvas: canvas, scale: scale, progress: progress, dark: dark, drawsPill: items == nil, plan: plan.core)
@@ -2159,9 +2181,11 @@ extension LoomMetalGlassPipelines {
             if items == nil, progress < 1, !self.vibrant(cb, out, MetalGlassVibrant(matrix: MetalGlassVibrant.offset(pillOffset), opacity: 1 - progress,
                                                                       shape: (rect, Double(rect.height) / 2)),
                                            canvas: CGSize(width: canvas[0], height: canvas[1]), scale: scale, gamma: 2.2) { return false }
-            guard progress > 0.001 else { return true }
-            let z = MetalGlassPress.lensSourceSize(lens: local, scale: scale)
-            return self.encode(plan, source: out, out: out, commandBuffer: cb, foregroundAspect: Double(z.width / z.height), layerOpacity: progress)
+            guard progress > 0.001 else { return icons.map { self.over(cb, [($0, MetalGlassPlacement(x: 0, y: 0, clip: nil))], onto: out) } ?? true }
+            let z = items == nil ? MetalGlassPress.lensSourceSize(lens: rect, scale: scale) : MetalGlassPress.tabLensSourceSize(lens: rect, canvas: canvas, scale: scale)
+            return self.encode(plan, source: out, out: out, commandBuffer: cb, foregroundAspect: Double(z.width / z.height), layerOpacity: progress, afterBody: icons.map { flat in
+                { self.bend(flat, $0, onto: out, plan: plan, lens: rect, canvas: canvas, scale: scale, progress: progress, growth: items?.growth ?? 1) }
+            })
         }
     }
 }
