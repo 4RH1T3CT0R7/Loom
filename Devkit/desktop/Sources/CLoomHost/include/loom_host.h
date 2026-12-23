@@ -88,6 +88,12 @@ typedef struct {
 bool loom_conic(float x, float y, float w, float h, LoomConic fill);
 #endif
 void loom_blend(uint32_t mode, bool linear);
+typedef struct { float x, y, w, h; uint32_t color; } LoomSpeck;
+typedef struct { const LoomSpeck *_Nonnull data; size_t length; } LoomSpecks;
+void loom_specks(LoomSpecks specks);
+static inline void loom_specks_paint(const LoomSpeck *_Nonnull specks, size_t count) {
+    loom_specks((LoomSpecks){specks, count});
+}
 void loom_quad(float x, float y, float w, float h, float tl, float tr, float br, float bl, uint32_t color, float border, uint32_t border_color);
 void loom_shadow(float x, float y, float w, float h, float tl, float tr, float br, float bl, float dx, float dy, float blur, float spread, bool inset, uint32_t color);
 void loom_path_begin(void);
@@ -446,6 +452,10 @@ void loom_monitors_list(void (*_Nonnull monitor)(const char *_Nonnull name, Loom
 void loom_input_observe(void (*_Nonnull received)(void));
 int64_t loom_idle_mutter(void);
 int64_t loom_idle_screen_saver(void);
+bool loom_programs_connect(void);
+int32_t loom_programs_frontmost(void);
+uint32_t loom_programs_window(int32_t process);
+void loom_programs_activate(uint32_t window);
 bool loom_keyboard_observe(void (*_Nonnull changed)(void));
 void loom_keyboard_layouts(void (*_Nonnull found)(const char *_Nonnull layouts, const char *_Nonnull variants, int32_t selected));
 typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomSecretBytes;
