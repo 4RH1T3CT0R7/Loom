@@ -280,7 +280,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         frameRoot = rootScreen
         frameNumber = number
         if size != self.size || !shown { resized?(size) }
-        if size != self.size { painter.hostMenu?.fit(in: size) }
+        if size != self.size {
+            painter.hostMenu?.fit(in: size)
+            if let menu = painter.menu, menu.frame.maxX > size.width || menu.frame.maxY > size.height { painter.menu = nil }
+        }
         var canvas = canvas
         canvas.scale = scale
         self.size = size
@@ -312,6 +315,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         session.engine.scale = CGFloat(scale)
         painter.dustLimit = runtime.trust == .untrusted ? 300 : nil
         painter.trusted = runtime.trust == .app
+        painter.silhouetteLimit = AlphaMorphologyPlan.limit(blur: 64, trust: runtime.trust)
         painter.scale = CGFloat(scale)
         for (name, value) in updates { runtime.set(name, value) }
         updates = [:]
@@ -1008,6 +1012,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         painter.ripples.end(at: clock.now)
         painter.swipes.lift(cancelled: true)
         hover(nil, leavingAt: point)
+        if let menu = hostMenu {
+            menu.leave()
+            loom_host_redraw()
+        }
     }
 
     func settlePress() {
@@ -2641,7 +2649,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         edited(field) { edit in
             switch kind {
             case 0, 4:
-                if text.isEmpty, range == nil { edit.cancel() } else if !refuses(text, in: field) { edit.replace(range, with: kind == 4 ? edit.pasted(text) : text) }
+                if text.isEmpty, range == nil { edit.cancel() } else if !refuses(text, in: field) { edit.replace(range, with: kind == 4 ? edit.pasted(text) : text, as: kind == 0 ? .typing : .other) }
             case 1: edit.mark(range, with: text, selected: selected)
             case 2: edit.unmark()
             default: if let range { edit.select(range) }
@@ -2965,18 +2973,18 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         var name = name
         if name == "left" || name == "right", !far, layout.isRightToLeft(at: edit.caret) { name = name == "left" ? "right" : "left" }
         switch name {
-        case "enter" where addsLine(e): edited(field) { $0.replace(with: "\n") }
+        case "enter" where addsLine(e): edited(field) { $0.replace(with: "\n", as: .typing) }
         case "enter":
             if e.kind == .codeField || !e.style.secretField.isEmpty { return submit(e, edit.text) }
             if let action = e.style.onTap {
                 if !isBusy(e) { runtime.perform(action: action, on: e, arguments: [.string(edit.text)], directInput: true) }
                 return
             }
-            if Field.multiline(e) { edited(field) { $0.replace(with: "\n") } }
+            if Field.multiline(e) { edited(field) { $0.replace(with: "\n", as: .typing) } }
         case "backspace":
             if removes(e, before: edit) { return }
-            edited(field) { $0.replace(selection.isEmpty ? left()..<edit.caret : selection, with: "") }
-        case "delete": edited(field) { $0.replace(selection.isEmpty ? edit.caret..<right() : selection, with: "") }
+            edited(field) { $0.replace(selection.isEmpty ? left()..<edit.caret : selection, with: "", as: .deleting) }
+        case "delete": edited(field) { $0.replace(selection.isEmpty ? edit.caret..<right() : selection, with: "", as: .deleting) }
         case "left": move(steps ? left() : selection.lowerBound)
         case "right": move(steps ? right() : selection.upperBound)
         case "home", "up", "end", "down":
@@ -3177,9 +3185,25 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
     }
 
+    private func scrollForKeys() -> Element? {
+        func scrolls(_ e: Element) -> Bool { e.kind == .scroll && e.maxScrollOffset > 0 }
+        if let (e, _) = hit(runtime.root, pointer ?? CGPoint(x: size.width / 2, y: size.height / 2), { e, _ in scrolls(e) }) { return e }
+        func first(in e: Element) -> Element? {
+            if scrolls(e) { return e }
+            if e.isPager {
+                let pages = e.layoutChildren
+                return pages.indices.contains(e.selectedPage) ? first(in: pages[e.selectedPage]) : nil
+            }
+            for (child, look) in painter.shownChildren(e) where !look.hidden { if let found = first(in: child) { return found } }
+            return nil
+        }
+        return painter.look(runtime.root).hidden ? nil : first(in: runtime.root)
+    }
+
     private func page(_ name: String, back: Bool) {
-        guard let (e, _) = hit(runtime.root, pointer ?? CGPoint(x: size.width / 2, y: size.height / 2), { e, _ in e.kind == .scroll && e.maxScrollOffset > 0 }) else { return }
-        let steps: [String: CGFloat] = ["up": -40, "down": 40, "pageup": -e.frame.height * 0.9, "pagedown": e.frame.height * 0.9, "space": e.frame.height * (back ? -0.9 : 0.9), "home": -.greatestFiniteMagnitude, "end": .greatestFiniteMagnitude]
+        guard let e = scrollForKeys() else { return }
+        let page = e.pageDistance
+        let steps: [String: CGFloat] = ["up": -40, "down": 40, "pageup": -page, "pagedown": page, "space": back ? -page : page, "home": -.greatestFiniteMagnitude, "end": .greatestFiniteMagnitude]
         guard let step = steps[name] else { return }
         scrollActions.cancel(e)
         e.scrollOffset.y = min(max(0, e.scrollOffset.y + step), e.maxScrollOffset)

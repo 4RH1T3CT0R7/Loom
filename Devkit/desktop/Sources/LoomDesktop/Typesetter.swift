@@ -218,6 +218,12 @@ final class TextBlock {
         return (Double(extent.left), Double(extent.right), Double(extent.gap))
     }
 
+    func covers(_ line: Int, _ bytes: Range<Int>, _ x: Double) -> Bool {
+        guard runsRightToLeft else { return x >= self.x(line, bytes.lowerBound) && x < self.x(line, bytes.upperBound) }
+        let edges = extent(line, bytes)
+        return x >= edges.left && x < edges.right
+    }
+
     private func rect(_ line: Int, _ bytes: Range<Int>, lineEnd: Int, at: CGPoint) -> CGRect {
         let edges = runsRightToLeft ? extent(line, bytes) : nil
         let left = edges?.left ?? x(line, bytes.lowerBound), right = min(widths[line], edges?.right ?? (bytes.upperBound == lineEnd ? widths[line] : x(line, bytes.upperBound)))
@@ -427,6 +433,15 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         let made = block(Key(spans: content.spans, quotes: content.quotes, width: maxWidth < .greatestFiniteMagnitude ? Double(maxWidth) : .infinity, limit: lineLimit ?? 0,
                              truncation: Truncation(s.truncation), base: palette.face(s.font)))
         return (made.size, made.lines)
+    }
+
+    func richPlaced(_ spans: Value, style: FontSpec = .init(), ink: Ink, width: Double, lines: Int) -> Placed {
+        let rich = LoomSpans.parse(spans), face = palette.face(style)
+        let content = rich.runs.isEmpty
+            ? Content(spans: [Span(text: rich.string.isEmpty ? "\u{200b}" : rich.string, face: face, ink: ink)], marks: [])
+            : content(rich, style, ink, 0, kern: 0, link: nil, shown: 1)
+        let block = block(Key(spans: content.spans, width: width, limit: lines, base: face))
+        return Placed(content: content, block: block, align: .start, width: Double(block.size.width), origin: .zero)
     }
 
     func badge(_ value: Value) -> Placed? {

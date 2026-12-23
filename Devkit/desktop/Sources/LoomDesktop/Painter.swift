@@ -55,6 +55,8 @@ final class Painter {
     private var dustTime = 0.0
     var dustLimit: Int?
     private(set) var particleOverlays: [ObjectIdentifier: ParticleOverlay] = [:]
+    var effectClocks: [ObjectIdentifier: EffectClock] = [:]
+    private weak var shaded: Element?
     private var window = CGRect.zero
     private(set) var screen = CGSize.zero
     var wallpapers: [ObjectIdentifier: WallpaperMotion] = [:]
@@ -103,6 +105,7 @@ final class Painter {
     var reducesMotion = false
     var isFixture = false
     var trusted = true
+    var silhouetteLimit: CGFloat = 64
     var wall: () -> Double = { Date().timeIntervalSince1970 }
     var fireTimers: [Element] = []
     let mediaPlayers = MediaPlayers()
@@ -171,6 +174,7 @@ final class Painter {
         liftedCanvas = nil
         if !look.hidden { draw(root, look, canvas, canvas.t.area(bounds)) }
         if let reorder, let liftedCanvas { lift(reorder, liftedCanvas) }
+        if !effectClocks.isEmpty { effectClocks = effectClocks.filter { $0.value.isNeeded } }
         if particleOverlays.values.contains(where: { $0.turn != turn }) {
             particleOverlays = particleOverlays.filter { $0.value.turn == turn }
         }
@@ -357,6 +361,13 @@ final class Painter {
             if c.turned(visible, { compose(e, look, shown, $0, bounds, radii, resting: resting, $1) }) { return }
             rewind(seen, scrolled)
         }
+        if let blend = look.blend, !leaf || look.draws || !e.style.pathData.isEmpty {
+            let mixed = c.mixed(e, blend) { canvas in
+                glass.capture { compose(e, look, shown, canvas, bounds, radii, resting: resting, visible) }
+            }
+            if mixed { return }
+            rewind(seen, scrolled)
+        }
         if c.alpha < canvas.alpha * 0.999, !leaf || shown != nil || look.hasParticleOverlay || look.surface.isSeen || look.draws && ![.text, .image, .media, .svg].contains(e.kind) {
             let faded = c.faded { canvas in
                 glass.capture { compose(e, look, shown, canvas, bounds, radii, resting: resting, visible) }
@@ -382,6 +393,24 @@ final class Painter {
     }
 
     private func draw(_ e: Element, _ look: Look, _ shown: Moving?, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, resting: Affine, _ visible: Area) {
+        let shades = EffectShade.layers(of: e, look, c, bounds, visible, in: self)
+        if !shades.isEmpty, bendCapture != .idle, c.t.area(bounds).touches(visible) {
+            bendCapture = .cancelled
+            return
+        }
+        let outside = shaded, visible = shades.last?.visible ?? visible
+        if !shades.isEmpty {
+            castShadow(e, c, bounds, boxRadii(e, bounds, radii), shown)
+            guard !visible.isEmpty else { return }
+            shaded = e
+            for shade in shades { shade.begin() }
+        }
+        defer {
+            if !shades.isEmpty {
+                shaded = outside
+                for shade in shades.reversed() where shade.finish(e, in: self) { again(1.0 / 60) }
+            }
+        }
         let hasMask = usesMask && e.style.mask != .null
         if hasMask, let strips = maskStrips(e, c, bounds) {
             if c.t.area(bounds).touches(visible) { again(1.0 / 60) }
@@ -413,7 +442,7 @@ final class Painter {
         let leaf = !e.hasChildren
         let paintBorder: (() -> Void)?
         var surface = c
-        surface.blend = c.frame == nil ? look.blend : nil
+        surface.blend = c.frame == nil && c.mixing !== e ? look.blend : nil
         switch look.surface {
         case _ where shown != nil: paintBorder = box(e, surface, bounds, radii, shown, resting: resting, in: visible)
         case .none: paintBorder = nil
@@ -660,18 +689,30 @@ final class Painter {
         return (r["x"]?.asDouble ?? 0, r["y"]?.asDouble ?? radius / 3, radius, ink, !e.style.pathData.isEmpty || r["path"] == .bool(false))
     }
 
-    private func box(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ shown: Moving? = nil, resting: Affine, in visible: Area) -> (() -> Void)? {
+    private func boxRadii(_ e: Element, _ bounds: CGRect, _ radii: Radii) -> Radii {
+        guard radii.isZero else { return radii }
+        switch e.kind {
+        case .textField: return Radii(6).clamped(bounds.size)
+        case .searchField: return Radii(Double(bounds.height) / 2)
+        default: return radii
+        }
+    }
+
+    private func castShadow(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ shown: Moving?) {
         let s = e.style
-        if e.kind == .searchField, s.stripWheel { return nil }
-        var radii = radii
-        defer { ripple(e, c, bounds, radii) }
-        if e.kind == .textField, radii.isZero { radii = Radii(6).clamped(bounds.size) }
-        if e.kind == .searchField, radii.isZero { radii = Radii(Double(bounds.height) / 2) }
         if let shadow = shadow(e, shown) {
             if !shadow.followsContent { c.shadow(bounds, radii, dx: shadow.dx, dy: shadow.dy, blur: shadow.radius, shadow.ink) }
         } else if s.shadow > 0 {
             c.shadow(bounds, radii, dx: 0, dy: Double(s.shadow) / 3, blur: Double(s.shadow), Ink(0, 0, 0, shown?.shadowOpacity ?? 0.18))
         }
+    }
+
+    private func box(_ e: Element, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, _ shown: Moving? = nil, resting: Affine, in visible: Area) -> (() -> Void)? {
+        let s = e.style
+        if e.kind == .searchField, s.stripWheel { return nil }
+        let radii = boxRadii(e, bounds, radii)
+        defer { ripple(e, c, bounds, radii) }
+        if shaded !== e { castShadow(e, c, bounds, radii, shown) }
         let look = glass.enabled && glassSegments(e) == nil ? glassLook(e) : nil
         if !s.pathData.isEmpty {
             if look == nil { flatOutline(e, c, bounds, frame: shown?.pathFrame) }
@@ -959,7 +1000,8 @@ final class Painter {
         let dy = max(0, Double((inner.height - block.size.height) / 2).rounded())
         let y = Double(inner.minY) + dy, x = Double(inner.minX)
         if let selection, selection.element === e {
-            for rect in type.placed(e).rects(selection.range) { c.fill(rect, palette.ink(.token("accent"), "accent").faded(0.3)) }
+            let ink = glass.keyWindow() ? palette.colors["selection"] ?? palette.ink(.token("accent"), "accent").faded(0.3) : Ink(rgb: 0xaaaaaa)
+            for rect in type.placed(e).rects(selection.range) { c.fill(rect, ink) }
         }
         let placed = Typesetter.Placed(content: content, block: block, align: s.textAlign, width: Double(inner.width), origin: CGPoint(x: x, y: y))
         guard let shown = look.changes else { return draw(placed, e, c) }
@@ -1011,15 +1053,32 @@ final class Painter {
             drawText(block, c, x: Double(x), y: Double(y), width: placed.width, align: placed.align, tint: placed.content.tint)
         }
         dust(e, c, placed.content, block, placed.origin, placed.width)
+        drawAttachments(placed, on: c) { name, c, rect in
+            let face = face(e, name)
+            if isFixture, art == nil, images.art(face.name) == nil { return }
+            image(e, face, c, rect, Radii())
+        }
+    }
+
+    func draw(_ placed: Typesetter.Placed, at origin: CGPoint, current: Ink, on c: Canvas) {
+        let placed = Typesetter.Placed(content: placed.content, block: placed.block, align: placed.align, width: placed.width, origin: origin)
+        c.backgrounds(of: placed)
+        drawText(placed.block, c, x: Double(origin.x), y: Double(origin.y), width: placed.width, align: placed.align, tint: placed.content.tint)
+        drawAttachments(placed, on: c) { name, c, rect in
+            guard !name.isEmpty, rect.width > 0, rect.height > 0 else { return }
+            draw(name, c, rect, Radii(), mode: "fit", current: current, tint: images.takesInk(name) ? current : nil)
+        }
+    }
+
+    private func drawAttachments(_ placed: Typesetter.Placed, on c: Canvas, picture: (String, Canvas, CGRect) -> Void) {
+        let block = placed.block, x = placed.origin.x, y = placed.origin.y
         block.forEachImageRect(placed.content.marks, origin: { line in
             CGPoint(x: block.lead(line, width: placed.width, align: placed.align), y: 0)
         }) { name, rect, shown, height in
             var c = c
             c.alpha *= shown
             let height: Double = height ?? min(rect.width, rect.height * 1.25)
-            let face = face(e, name)
-            if isFixture, art == nil, images.art(face.name) == nil { return }
-            image(e, face, c, CGRect(x: x + rect.minX, y: y + rect.midY - height / 2, width: rect.width, height: height), Radii())
+            picture(name, c, CGRect(x: x + rect.minX, y: y + rect.midY - height / 2, width: rect.width, height: height))
         }
     }
 
@@ -1207,7 +1266,7 @@ final class Painter {
 
     static func source(_ e: Element) -> String { e.style.image.isEmpty ? e.style.text : e.style.image }
 
-    private func hosted(_ name: String, _ c: Canvas, _ rect: CGRect, _ radii: Radii, mode: String, tint: Ink?) -> Bool {
+    func hosted(_ name: String, _ c: Canvas, _ rect: CGRect, _ radii: Radii, mode: String, tint: Ink?) -> Bool {
         guard let picture = images.host?(name, rect.size) else { return false }
         let size = CGSize(width: Double(loom_image_width(picture.id)), height: Double(loom_image_height(picture.id)))
         if size.width > 0 { _ = c.image(picture.id, rect, picture: (LoomImagePlacement(mode) ?? .fit).rect(of: size, in: rect), radii, time: time, tint: tint) }
@@ -1215,18 +1274,30 @@ final class Painter {
         return true
     }
 
+    func media(_ name: String, _ c: Canvas, _ rect: CGRect, _ radii: Radii, mode: String = "fit", tint: Ink? = nil) {
+        guard let resolved = mediaPicture(name, c, rect, radii, mode: mode, tint: tint)?.name else { return }
+        draw(resolved, c, rect, radii, mode: mode, current: palette.ink(.token("text"), "text"), tint: tint)
+    }
+
+    private func mediaPicture(_ name: String, _ c: Canvas, _ rect: CGRect, _ radii: Radii, mode: String, tint: Ink?) -> (name: String, id: UInt32)? {
+        if art?(name, c, rect) == true || hosted(name, c, rect, radii, mode: mode, tint: tint) { return nil }
+        if let id = images.picture(name) { return (name, id) }
+        if let identity = mediaPlayers.source(name)?.identity, let id = images.picture(identity) { return (identity, id) }
+        if name.hasPrefix("chat-reaction-emoji:") {
+            let block = type.line(String(name.dropFirst(20)), Face(family: Palette.system, size: Double(rect.height) * 0.86, weight: 400), Ink(0, 0, 0))
+            c.text(block, x: Double(rect.midX) - Double(block.size.width) / 2, y: Double(rect.midY) - Double(block.size.height) / 2, width: Double(block.size.width), align: .start)
+            return nil
+        }
+        Log.missing("media", name)
+        placeholder(name, c, rect, radii)
+        return nil
+    }
+
     private func media(_ e: Element, _ c: Canvas, _ rect: CGRect, _ radii: Radii) {
         let name = Self.source(e)
         let mode = e.style.contentMode.isEmpty ? "fill" : e.style.contentMode, tint = palette.ink(e.style.tint)
-        if embed?(name, e, c, rect, radii) == true || art?(name, c, rect) == true || hosted(name, c, rect, radii, mode: mode, tint: tint) { return }
-        guard let id = images.picture(name) ?? mediaPlayers.source(name).flatMap({ images.picture($0.identity) }) else {
-            if name.hasPrefix("chat-reaction-emoji:") {
-                let block = type.line(String(name.dropFirst(20)), Face(family: Palette.system, size: Double(rect.height) * 0.86, weight: 400), Ink(0, 0, 0))
-                c.text(block, x: Double(rect.midX) - Double(block.size.width) / 2, y: Double(rect.midY) - Double(block.size.height) / 2, width: Double(block.size.width), align: .start)
-                return
-            }
-            Log.missing("media", name)
-            placeholder(name, c, rect, radii)
+        if embed?(name, e, c, rect, radii) == true { return }
+        guard let id = mediaPicture(name, c, rect, radii, mode: mode, tint: tint)?.id else {
             return
         }
         let size = CGSize(width: Double(loom_image_width(id)), height: Double(loom_image_height(id))), played = mediaPlayers.show(e, name, id, at: time)
