@@ -60,6 +60,32 @@ final class PressTests: XCTestCase {
         XCTAssertEqual(events, ["explain"])
     }
 
+    func testADisabledRowRunsOnlyItsTap() throws {
+        let document = try LoomCompiler.compile("""
+        HStack { Text("Details") }.frame(width: 100, height: 100).disabled(true)
+            .onTap { emit("explain") }.onPress { emit("press") }
+            .onDoubleTap { emit("double") }.onLongPress { emit("hold") }
+        """)
+        let size = CGSize(width: 100, height: 100), point = CGPoint(x: 50, y: 50)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        screen.clock.uptime = { 0 }
+        var events: [String] = []
+        screen.emitted = { name, _ in events.append(name); return true }
+        screen.frame(size, scale: 1, time: 0)
+        screen.down(point, button: 0, clicks: 2, modifiers: 0)
+        screen.up(point, button: 0, clicks: 2, modifiers: 0)
+        XCTAssertEqual(events, ["explain"])
+        events = []
+        screen.down(point, button: 0, clicks: 1, modifiers: 0)
+        screen.frame(size, scale: 1, time: 1)
+        screen.up(point, button: 0, clicks: 1, modifiers: 0)
+        XCTAssertEqual(events, ["explain"])
+        events = []
+        XCTAssertNil(screen.holdDelay(point))
+        screen.hold(point)
+        XCTAssertEqual(events, [])
+    }
+
     func testFilterPreservesTypingButAControlAboveItTakesFocus() throws {
         let doc = try LoomCompiler.compile("""
         state query = ""

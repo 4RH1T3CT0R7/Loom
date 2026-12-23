@@ -1018,7 +1018,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return
         }
         if !selectingText, pressedLink == nil { painter.presses.begin(e, at: clock.now, reducesMotion: reducesMotion) }
-        if let action = e.style.onLongPress, pressedLink == nil {
+        if let action = e.style.onLongPress, !e.style.disabled, pressedLink == nil {
             longPress = clock.schedule(e.style.longPressDelay ?? 0.35) { [weak self, weak e] in
                 guard let self, let e, self.painter.pressed === e else { return }
                 self.painter.pressed = nil
@@ -1096,7 +1096,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         guard let e = pressed, !Field.takes(e), e.kind != .slider, e.kind != .stepSlider, e.kind != .chartPreview else { return }
         if e.kind == .chart, hypot(p.x - pressStart.x, p.y - pressStart.y) >= 4 { return }
         guard !e.style.tapOnPress, let (now, local) = hit(p, { $0 === e }), now === e else { return }
-        if clicks == 2, let action = e.style.onDoubleTap {
+        if clicks == 2, !e.style.disabled, let action = e.style.onDoubleTap {
             runtime.perform(action: action, on: e, arguments: [.double(Double(local.x)), .double(Double(local.y))], directInput: true)
         }
         activate(e, local, p, modifiers)
@@ -1399,13 +1399,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func holdDelay(_ p: CGPoint) -> Double? {
         if painter.menu != nil { return nil }
         if let child = child(p) { return child.holdDelay(child.local(p)) }
-        if !onLink(p), let e = hit(p, Self.interactive)?.element, e.style.onLongPress != nil { return e.style.longPressDelay ?? 0.35 }
+        if !onLink(p), let e = hit(p, Self.interactive)?.element, e.style.onLongPress != nil, !e.style.disabled { return e.style.longPressDelay ?? 0.35 }
         return hit(p, { $0.style.onMenu != nil || Field.takes($0) && !KeyEntry.holds($0) && !$0.style.disabled })?.element.style.onMenu == nil ? nil : 0.5
     }
 
     func hold(_ p: CGPoint) {
         if let child = child(p) { return child.hold(child.local(p)) }
-        guard !onLink(p), let e = hit(p, Self.interactive)?.element, let action = e.style.onLongPress else { return menu(p) }
+        guard !onLink(p), let e = hit(p, Self.interactive)?.element, !e.style.disabled, let action = e.style.onLongPress else { return menu(p) }
         runtime.perform(action: action, on: e, directInput: true)
         loom_host_redraw()
     }
