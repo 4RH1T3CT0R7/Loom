@@ -1448,7 +1448,7 @@ struct GPUIGlyphRun {
         attributes = CTRunGetAttributes(run) as NSDictionary
     }
 
-    static func runs(in line: CTLine) -> some Sequence<GPUIGlyphRun> {
+    static func runs(in line: CTLine) -> LazyMapSequence<LazyFilterSequence<LazyMapSequence<[CTRun], GPUIGlyphRun?>>, GPUIGlyphRun> {
         let runs = CTLineGetGlyphRuns(line) as? [CTRun] ?? []
         return runs.lazy.compactMap { GPUIGlyphRun($0) }
     }
