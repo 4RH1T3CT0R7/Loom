@@ -745,6 +745,7 @@ final class GlassTests: XCTestCase {
         XCTAssertEqual(programs.count, 1)
         screen.move(CGPoint(x: 30, y: 12), held: true)
         screen.up(CGPoint(x: 30, y: 12), button: 0, clicks: 1, modifiers: 0)
+        draw(screen, size)
         time = 5
         draw(screen, size)
         draw(screen, size)

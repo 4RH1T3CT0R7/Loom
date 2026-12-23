@@ -66,6 +66,7 @@ final class Look {
     let effect: ShaderEffect?
     let isShaded: Bool
     var checkmark: Checkmark?
+    var slide: SwitchSlide?
     var linear: LinearBar?
 
     init(_ e: Element, _ palette: Palette, _ generation: Int) {
