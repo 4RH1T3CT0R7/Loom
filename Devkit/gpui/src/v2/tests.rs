@@ -734,6 +734,95 @@ fn skipped_frame_preserves_resource_updates() {
     assert!(s.prepare(&[&second]).is_err());
 }
 
+#[test]
+fn a_skipped_frame_releases_only_the_pictures_it_drops() -> Result<()> {
+    let mut s = surface(32, 32);
+    let mut first = List::new();
+    upload_picture(&mut first, 1024, 4, &[255; 1024 * 4 * 4]);
+    first.image(1, 0., 0.);
+    s.read(&first.finish())?;
+    let old = Rc::downgrade(&s.resources.images[&1].1);
+
+    let mut both = List::new();
+    both.upload(2);
+    both.push(frame::KEEP, &[1, 0, 0, 1]);
+    both.image(2, 16., 16.);
+    s.resize(32, 32, 1.)?;
+    let pixels = s.read(&both.finish())?;
+    check(&pixels, 32, 8, 8, [255; 4]);
+    check(&pixels, 32, 24, 24, [0, 255, 0, 128]);
+    assert!(old.upgrade().is_some());
+
+    let mut skipped = List::new();
+    skipped.push(14, &[1, 0, 2, 0]);
+    skipped.push(frame::KEEP, &[1, 0, 1, 1]);
+    s.stage(&[&skipped.finish()])?;
+    assert!(s.resources.images.is_empty());
+    assert!(old.upgrade().is_none());
+
+    let mut next = List::new();
+    next.push(frame::KEEP, &[1, 0, 0, 1]);
+    s.resize(32, 32, 1.)?;
+    let pixels = s.read(&next.finish())?;
+    check(&pixels, 32, 8, 8, [0; 4]);
+    check(&pixels, 32, 24, 24, [0, 255, 0, 128]);
+    Ok(())
+}
+
+#[test]
+fn a_refused_list_drops_its_unpublished_pictures() -> Result<()> {
+    let mut s = surface(32, 32);
+    let mut first = List::new();
+    first.upload(1);
+    first.image(1, 0., 0.);
+    let first = first.finish();
+    let expected = s.read(&first)?;
+    for op in [0, 8] {
+        let mut refused = List::new();
+        refused.upload(2);
+        refused.image(2, 16., 16.);
+        refused.push(op, &[]);
+        assert!(s.stage(&[&refused.finish()]).is_err());
+        assert!(s.spare.items.is_empty());
+        assert_eq!(s.resources.images[&1].0, 1);
+        s.resize(32, 32, 1.)?;
+        assert_eq!(s.read(&first)?, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn color_glyphs_keep_paint_order_when_a_picture_page_is_reused() -> Result<()> {
+    let color_glyph = |list: &mut List, id, bgra| {
+        let mut glyph = vec![id, 0, 1, 0, 640, 4];
+        glyph.resize(6 + 640 * 4, bgra);
+        list.push(22, &glyph);
+    };
+    let mut s = surface(16, 4);
+    let mut first = List::new();
+    upload_picture(&mut first, 640, 4, &[255; 640 * 4 * 4]);
+    first.image(1, 0., 0.);
+    color_glyph(&mut first, 1, 0xffff0000);
+    s.read(&first.finish())?;
+    let mut skipped = List::new();
+    skipped.push(14, &[1, 0, 1, 0]);
+    s.stage(&[&skipped.finish()])?;
+
+    let mut next = List::new();
+    color_glyph(&mut next, 2, 0xff0000ff);
+    next.push(17, &[3, 0, 1, 0, 4, 4, WHITE, WHITE, WHITE, WHITE]);
+    let mut text = vec![1, 0, 1, 0, 4];
+    for (id, x, ink) in [(1, 0., WHITE), (2, 0., WHITE), (1, 8., WHITE), (3, 8., GREEN)] {
+        text.extend([id, 0, F(x), 0, ink]);
+    }
+    next.push(19, &text);
+    next.push(21, &[1, 0, 1, 0, 0, 0, F(648.), F(4.), F(648.), F(4.), F(1.)]);
+    let pixels = s.read(&next.finish())?;
+    check(&pixels, 16, 4, 2, [0, 0, 255, 255]);
+    check(&pixels, 16, 10, 2, [255, 0, 0, 255]);
+    Ok(())
+}
+
 #[cfg(all(has_paths, has_effects))]
 #[test]
 fn path_mask_over_radial_gradient() {
@@ -2751,13 +2840,46 @@ fn bubble(list: &mut List, id: u32, [w, h]: [f32; 2], tail: f32) {
 }
 
 #[cfg(has_paths)]
+fn card(list: &mut List, id: u32, [w, h]: [f32; 2], r: f32, noise: f32, slant: f32) {
+    let mut path = vec![id, 0, 1, 0, 11];
+    let mut add = |op: u32, points: [f32; 6]| {
+        path.push(op);
+        path.extend(points.map(F));
+    };
+    let k = r * 0.45;
+    let (across, down) = ((w - 2. * r) / 3., (h - 2. * r) / 3.);
+    add(0, [w, h / 2., 0., 0., 0., 0.]);
+    add(3, [w, h / 2. + down / 2., w, h / 2. + down, w, h - r]);
+    add(3, [w, h - k, w - k, h, w - r, h]);
+    add(3, [w - r - across, h, r + across, h, r, h]);
+    add(3, [k, h, noise, h - k, 0., h - r]);
+    add(3, [noise, h - r - down, noise / 2., r + down, noise * 3. + slant, r]);
+    add(3, [noise * 3. + slant, k, k, -noise, r, 0.]);
+    add(3, [r + across, 0., w - r - across, noise * 4., w - r, 0.]);
+    add(3, [w - k, noise, w, k, w, r]);
+    add(1, [w, h / 2., 0., 0., 0., 0.]);
+    add(4, [0.; 6]);
+    list.push(15, &path);
+}
+
+#[cfg(has_paths)]
 fn bubble_frame(sizes: &[[f32; 2]], tail: f32, blur: f32, whole: bool) -> Vec<u8> {
+    outline_frame(sizes, blur, whole, |list, id, size| bubble(list, id, size, tail))
+}
+
+#[cfg(has_paths)]
+fn outline_frame(
+    sizes: &[[f32; 2]],
+    blur: f32,
+    whole: bool,
+    outline: impl Fn(&mut List, u32, [f32; 2]),
+) -> Vec<u8> {
     let mut list = List::new();
     list.quad([0., 0., 700., 900.], WHITE);
     let mut top = 20.;
     for (n, size) in sizes.iter().enumerate() {
-        let id = (n + 1) as u32 * 1000 + size[0] as u32;
-        bubble(&mut list, id, *size, tail);
+        let id = (n + 1) as u32 * 1_000_000 + (size[0] * 100.) as u32;
+        outline(&mut list, id, *size);
         moved(&mut list, 12.5, top);
         begin_shadow(&mut list, 0., 2., blur, 0x000000ff);
         moved(&mut list, 0., 0.);
@@ -2801,6 +2923,65 @@ fn a_resized_bubble_keeps_its_shadow() {
         assert!(close(&pixels, &fresh, 1), "step {step}");
     }
     assert_eq!(resized.cache.blurs, 1);
+}
+
+#[cfg(has_paths)]
+#[test]
+fn a_growing_card_keeps_its_wide_shadow() {
+    for (blur, radius, grown) in [
+        (8.5, 16., [7.37, 13.29]),
+        (10., 17.3, [7.37, 13.29]),
+        (10., 16., [0.5, 0.5]),
+        (24., 16.4, [0.7, 0.7]),
+        (40., 16., [7.37, 13.29]),
+    ] {
+        let frame = |step: usize, whole: bool| {
+            let size = [470. + step as f32 * grown[0], 420. + step as f32 * grown[1]];
+            outline_frame(&[size], blur, whole, |list, id, size| {
+                card(list, id, size, radius, 7.7e-15, 0.)
+            })
+        };
+        let mut growing = surface(700, 900);
+        for step in 0..20 {
+            let pixels = growing.read(&frame(step, false)).unwrap();
+            let expected = surface(700, 900).read(&frame(step, true)).unwrap();
+            assert!(close(&pixels, &expected, 2), "blur {blur}, step {step}");
+        }
+        assert_eq!(growing.cache.blurs, 1, "blur {blur}, radius {radius}");
+        assert!(growing.cache.target_bytes().0 < 700 * 900 * 4 / 2);
+    }
+}
+
+#[cfg(has_paths)]
+#[test]
+fn nearly_straight_sides_are_sliced_both_ways() {
+    let sizes = [[300., 150.], [421., 250.], [512., 333.]];
+    let list = |noise, whole| {
+        outline_frame(&sizes, 3., whole, |list, id, size| card(list, id, size, 16., noise, 0.))
+    };
+    let expected = surface(700, 900).read(&list(0., true)).unwrap();
+    for noise in [0., 7.7e-15, -2.4e-14, 1e-6] {
+        let mut sliced = surface(700, 900);
+        let pixels = sliced.read(&list(noise, false)).unwrap();
+        assert!(close(&pixels, &expected, 1), "noise {noise}");
+        assert_eq!(sliced.cache.blurs, 1, "noise {noise}");
+    }
+}
+
+#[cfg(has_paths)]
+#[test]
+fn a_slanted_side_is_not_sliced() {
+    for slant in [0.5, 6.] {
+        let list = |whole| {
+            outline_frame(&[[300., 250.], [300., 333.]], 3., whole, |list, id, size| {
+                card(list, id, size, 16., 0., slant)
+            })
+        };
+        let mut sliced = surface(700, 900);
+        let pixels = sliced.read(&list(false)).unwrap();
+        assert!(close(&pixels, &surface(700, 900).read(&list(true)).unwrap(), 1), "slant {slant}");
+        assert_eq!(sliced.cache.blurs, 2);
+    }
 }
 
 #[cfg(has_paths)]

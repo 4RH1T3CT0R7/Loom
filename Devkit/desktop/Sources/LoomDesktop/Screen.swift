@@ -156,6 +156,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         mock = Mock(scenario.libraries, clock: clock)
         type = Typesetter(palette: theme, images: images)
         painter = Painter(type: type, images: images, clock: clock, document: document)
+        environment.type = type
         let images = images
         environment.sizes = { images.size($0) }
         environment.symbols = { images.drawsSymbol($0) }
@@ -184,6 +185,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         mock = Mock([:], clock: clock)
         type = Typesetter(palette: theme, images: images)
         painter = Painter(type: type, images: images, clock: clock, document: document)
+        environment.type = type
         shade = document.meta["background"]?.asString
         (self.document, self.title, self.state, libraries, self.rightToLeft, updates) = (document, title, state, .standard, rightToLeft, [:])
         (self.size, initialSize) = (size, size)
@@ -495,7 +497,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func hit(_ e: Element, _ look: Look, _ p: CGPoint, _ match: (Element, CGPoint) -> Bool) -> (element: Element, local: CGPoint)? {
         let leaf = !e.hasChildren
-        if e.kind.isTransparent { return leaf ? nil : hitChildren(e, p, match) }
+        if e.kind.isTransparent { return leaf || !painter.childrenReach(p, in: e, look) ? nil : hitChildren(e, p, match) }
         if look.oneSided, Turn(e).facesAway { return nil }
         let frame = e.frame, side = painter.cubes.rest(e), local: CGPoint
         if let side, !side.shows(side.pose(frame)) { return nil }
@@ -510,7 +512,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if !inside && (leaf || look.bounded) { return nil }
         if !leaf {
             let within = e.kind.isScroll ? CGPoint(x: x + e.scrollOffset.x.native, y: y + e.scrollOffset.y.native) : local
-            if let found = hitChildren(e, within, match) { return found }
+            if painter.childrenReach(within, in: e, look), let found = hitChildren(e, within, match) { return found }
         }
         guard inside else { return nil }
         if e.style.roundHit {
