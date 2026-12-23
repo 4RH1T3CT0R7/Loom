@@ -18,7 +18,8 @@ final class GlassPressTargetTests: XCTestCase {
     }
 
     private func moved(_ id: String) throws -> String? {
-        LoomGlassPressTarget.glass(movedBy: try XCTUnwrap(elements[id]))?.style.id
+        guard case let .glass(glass) = LoomGlassPressTarget.answer(to: try XCTUnwrap(elements[id])) else { return nil }
+        return glass.style.id
     }
 
     func testAPressMovesItsOwnGlassOrTheNearestAroundIt() throws {

@@ -1,3 +1,9 @@
+public enum LoomGlassPressAnswer {
+    case glass(Element)
+    case outside
+    case nobody
+}
+
 public enum LoomGlassPressTarget {
     public static func isInteractive(_ e: Element) -> Bool {
         guard case let .record(backdrop) = e.style.backdrop, backdrop["material"]?.text == "glass" else { return false }
@@ -13,9 +19,10 @@ public enum LoomGlassPressTarget {
         return ancestorPressed(e)
     }
 
-    public static func glass(movedBy e: Element) -> Element? {
-        guard !e.style.disabled, let glass = glass(answering: e), !glass.style.disabled else { return nil }
-        return glass
+    public static func answer(to e: Element) -> LoomGlassPressAnswer {
+        guard !e.style.disabled else { return .nobody }
+        guard let glass = glass(answering: e) else { return .outside }
+        return glass.style.disabled ? .nobody : .glass(glass)
     }
 
     private static func ancestorPressed(_ e: Element) -> Element? {

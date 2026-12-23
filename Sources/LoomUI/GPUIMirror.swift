@@ -2,6 +2,14 @@
 import AppKit
 import LoomGeometry
 
+extension GPUIDisplayEncoder: GPUIRecordWriter {}
+
+extension GPUILayerState: GPUIRosterMember, GPUIRecordedLayer {
+    var firstRecord: Int? { emitted?.items.lowerBound }
+    var hasNoRecords: Bool { emitted?.isEmpty == true }
+    func forgetRecords() { emitted = nil }
+}
+
 protocol GPUIMirrorHook: AnyObject {
     func paint(_ node: GPUIMirrorNode, in mirror: GPUIMirror) -> GPUIMirrorPainted
     func clip(_ mask: GPUILayerState, of owner: GPUIMirrorNode, in mirror: GPUIMirror) -> (rect: CGRect, radii: GPUIRadii)?
@@ -65,7 +73,6 @@ final class GPUIMirror {
         var uploadSeconds = 0.0
     }
 
-    private static let forgottenPerFrame = 24
     static var makeHook: () -> GPUIMirrorHook? = {
         (NSClassFromString("LoomGPUIMirrorShapes") as? NSObject.Type)?.init() as? GPUIMirrorHook
     }
@@ -87,12 +94,10 @@ final class GPUIMirror {
     private var lastItems: [GPUIItem] = []
     private var lastNatives: [CGRect] = []
     private var shownNatives: [CGRect] = []
-    private var reuses: [(start: Int, range: Range<Int>)] = []
+    private var reuses = GPUIRepeats()
     private var emitted: [GPUILayerState] = []
-    private var states: [ObjectIdentifier: GPUILayerState] = [:]
-    private var roster: [GPUILayerState] = []
-    private var checked = 0
-    private var dropped: [GPUILayerState] = []
+    private var roster = GPUIRoster<GPUILayerState>()
+    private var dropped = GPUIDropped<GPUILayerState>()
     private(set) var missedChanges = 0
     private var rootState: GPUILayerState?
     private var volatile = 0
@@ -132,8 +137,7 @@ final class GPUIMirror {
     }
 
     private func forgetTree() {
-        for state in roster { state.detach() }
-        states.removeAll()
+        for state in roster.members { state.detach() }
         roster.removeAll()
         rootState = nil
         dropped.removeAll()
@@ -167,7 +171,7 @@ final class GPUIMirror {
 
     private func applyChanges() {
         guard let changes = GPUIMirrorChanges.shared.take(self) else { return forgetTree() }
-        for change in changes { states[change.id]?.expire(change.parts) }
+        for change in changes { roster[change.id]?.expire(change.parts) }
     }
 
     func frame(root: CALayer, size: CGSize, scale: CGFloat, time: Double, sink: GPUIDisplaySink) -> (natives: [CGRect], animates: Bool) {
@@ -218,40 +222,14 @@ final class GPUIMirror {
             for item in items { sink.draw(item) }
             return
         }
-        var next = 0, last = 0
-        for reuse in reuses {
-            draw(next ..< reuse.start, over: last ..< max(last, reuse.range.lowerBound))
-            encoder.keep(reuse.range)
-            next = reuse.start + reuse.range.count
-            last = reuse.range.upperBound
-        }
-        draw(next ..< items.count, over: last ..< max(last, lastItems.count))
-    }
-
-    private func draw(_ range: Range<Int>, over last: Range<Int>) {
-        let shared = min(range.count, last.count)
-        var head = 0
-        while head < shared, items[range.lowerBound + head] == lastItems[last.lowerBound + head] { head += 1 }
-        var tail = 0
-        while tail < shared - head, items[range.upperBound - 1 - tail] == lastItems[last.upperBound - 1 - tail] { tail += 1 }
-        encoder.keep(last.lowerBound ..< last.lowerBound + head)
-        for offset in head ..< range.count - tail {
-            let index = range.lowerBound + offset, known = last.lowerBound + offset
-            if range.count == last.count, items[index] == lastItems[known] {
-                encoder.keep(known ..< known + 1)
-            } else {
-                encoder.draw(items[index])
-            }
-        }
-        encoder.keep(last.upperBound - tail ..< last.upperBound)
+        reuses.write(items, over: lastItems, to: encoder)
     }
 
     @discardableResult
     private func checkRoster() -> Bool {
         var missed = false
-        for _ in 0 ..< min(roster.count, max(2, roster.count / 960)) {
-            checked = checked + 1 < roster.count ? checked + 1 : 0
-            let state = roster[checked]
+        for _ in 0 ..< roster.checksPerFrame {
+            let state = roster.nextToCheck()
             guard !state.isStale, !state.isAnimated else { continue }
             let fresh = GPUILayerState(state.layer, colors: colors)
             fresh.isRoot = state.isRoot
@@ -269,7 +247,7 @@ final class GPUIMirror {
 
     private func state(for layer: CALayer, parent: GPUILayerState?) -> GPUILayerState {
         let id = ObjectIdentifier(layer)
-        if let known = states[id] {
+        if let known = roster[id] {
             if known.parent !== parent {
                 adoptions += 1
                 timing += 1
@@ -279,20 +257,14 @@ final class GPUIMirror {
         }
         let state = GPUILayerState(layer, colors: colors)
         state.parent = parent
-        state.index = roster.count
-        states[id] = state
-        roster.append(state)
+        roster.add(state, as: id)
         return state
     }
 
     private func drop(_ state: GPUILayerState, from parent: GPUILayerState) {
-        guard state.parent === parent, states[ObjectIdentifier(state.layer)] === state else { return }
-        states[ObjectIdentifier(state.layer)] = nil
-        let last = roster.removeLast()
-        if last !== state {
-            roster[state.index] = last
-            last.index = state.index
-        }
+        let id = ObjectIdentifier(state.layer)
+        guard state.parent === parent, roster[id] === state else { return }
+        roster.remove(state, as: id)
         state.parent = nil
         state.emitted = nil
         for child in state.children { drop(child, from: state) }
@@ -302,7 +274,7 @@ final class GPUIMirror {
     }
 
     private func forgetDropped(all: Bool) {
-        dropped.removeLast(all ? dropped.count : min(dropped.count, max(Self.forgottenPerFrame, dropped.count / 16)))
+        dropped.release(all: all)
     }
 
     func children(of state: GPUILayerState) -> [GPUILayerState] {
@@ -310,13 +282,10 @@ final class GPUIMirror {
         state.needsChildren = false
         let sublayers = state.layer.sublayers ?? []
         let old = state.children
-        func isKept(_ child: GPUILayerState, _ layer: CALayer) -> Bool { child.layer === layer && child.parent === state }
-        var first = 0
-        while first < old.count, first < sublayers.count, isKept(old[first], sublayers[first]) { first += 1 }
-        guard first < old.count || first < sublayers.count else { return old }
-        var tail = 0
-        while tail < min(old.count, sublayers.count) - first, isKept(old[old.count - 1 - tail], sublayers[sublayers.count - 1 - tail]) { tail += 1 }
-        let new = sublayers[first ..< sublayers.count - tail], gone = first ..< old.count - tail
+        let change = GPUIListChange(from: old.lazy.map { $0.parent === state ? ObjectIdentifier($0.layer) : nil },
+                                    to: sublayers.lazy.map { Optional(ObjectIdentifier($0)) })
+        guard change.head < old.count || change.head < sublayers.count else { return old }
+        let new = sublayers[change.head ..< sublayers.count - change.tail], gone = change.head ..< old.count - change.tail
         let added = new.map { self.state(for: $0, parent: state) }
         state.children.replaceSubrange(gone, with: added)
         state.checksBlend = true
@@ -347,19 +316,8 @@ final class GPUIMirror {
     }
 
     private func forgetReuse(from first: Int) {
-        while let last = reuses.last, last.start >= first { reuses.removeLast() }
-        var end = emitted.count
-        while end > 0, (emitted[end - 1].emitted?.items.lowerBound ?? first) >= first { end -= 1 }
-        for index in end ..< emitted.count {
-            let state = emitted[index]
-            if state.emitted?.isEmpty == true {
-                emitted[end] = state
-                end += 1
-            } else {
-                state.emitted = nil
-            }
-        }
-        emitted.removeLast(emitted.count - end)
+        reuses.forget(from: first)
+        emitted.forget(from: first)
     }
 
     private func walkRoot(_ root: CALayer, size: CGSize) {
@@ -1503,5 +1461,153 @@ extension LoomGPUIHost {
     }
 
     static func surface(for window: NSWindow) -> LoomGPUIWindowSurface? { surfaces[ObjectIdentifier(window)] }
+}
+
+public enum LoomHeadless {
+    public static let enabled = LoomGPUICaptureRuntimePlan.isHeadlessEnabled(ProcessInfo.processInfo.environment[LoomGPUICaptureRuntimePlan.headlessEnvKey])
+    public static let scale: CGFloat = LoomGPUICaptureRuntimePlan.defaultScale
+    public static let frame = LoomGPUICaptureRuntimePlan.defaultFrame
+    private static let device = MTLCreateSystemDefaultDevice()
+    private static let queue = device?.makeCommandQueue()
+
+    public static func start() {
+        guard enabled else { return }
+        LoomFrameClock.assumeVisible = true
+        LoomFrameClock.benchRate = LoomGPUICaptureRuntimePlan.defaultBenchRate
+    }
+
+    private static let dump = ProcessInfo.processInfo.environment[LoomGPUICaptureRuntimePlan.dumpEnvKey].map { URL(fileURLWithPath: $0) }
+
+    public static func image(of window: NSWindow) -> CGImage? {
+        guard let root = window.contentView?.layer else { return nil }
+        window.displayIfNeeded()
+        display(root)
+        CATransaction.flush()
+        let mirrored = LoomGPUIHost.surface(for: window)?.showsFrames == true ? mirrored(root) : nil
+        if LoomGPUIHost.enabled, mirrored == nil { return nil }
+        if mirrored != nil { record(window, root) }
+        return composed(window, below: mirrored, layers: layers(root, masked: true))
+    }
+
+    private static func display(_ layer: CALayer) {
+        layer.displayIfNeeded()
+        layer.sublayers?.forEach(display)
+    }
+
+    private static func composed(_ window: NSWindow, below: CGImage?, layers: CGImage?) -> CGImage? {
+        guard let content = window.contentView, let layers else { return nil }
+        let bounds = CGRect(origin: .zero, size: content.bounds.size)
+        let frame = GPUICapturePlan.compositionFrame(windowSize: window.frame.size, boundsSize: bounds.size)
+        return LoomRaster.image(in: frame, scale: scale, flipped: false, space: LoomRasterSpace.sRGB) { context in
+            context.setFillColor(window.backgroundColor.cgColor)
+            context.fill(frame)
+            if let below { context.draw(below, in: bounds) }
+            context.draw(layers, in: bounds)
+        }
+    }
+
+    private static func pixels(_ size: CGSize) -> (width: Int, height: Int) {
+        let sized = GPUICapturePlan.pixelSize(for: size, scale: scale)
+        return (sized.width, sized.height)
+    }
+
+    private static func layers(_ root: CALayer, masked: Bool) -> CGImage? {
+        guard #available(macOS 10.14, *) else { return nil }
+        let side = pixels(root.bounds.size)
+        guard side.width > 0, side.height > 0, let device, let queue, let copy = LoomLayerCopy(root, presentation: true)?.make() else { return nil }
+        guard let texture = LoomElementCapture.clearedTexture(width: side.width, height: side.height, mipmapped: false, device: device, queue: queue) else { return nil }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        copy.anchorPoint = .zero
+        copy.position = .zero
+        copy.transform = CATransform3DMakeScale(scale, scale, 1)
+        if !masked { copy.mask = nil }
+        let canvas = LoomGPUIPlainLayer()
+        canvas.bounds = CGRect(x: 0, y: 0, width: side.width, height: side.height)
+        canvas.anchorPoint = .zero
+        canvas.addSublayer(copy)
+        let renderer = CARenderer(mtlTexture: texture, options: [kCARendererColorSpace: LoomRasterSpace.sRGB, kCARendererMetalCommandQueue: queue])
+        renderer.layer = canvas
+        renderer.bounds = canvas.bounds
+        CATransaction.commit()
+        CATransaction.flush()
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        renderer.layer = nil
+        let stagingDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side.width, height: side.height, mipmapped: false)
+        stagingDescriptor.usage = .shaderRead
+        stagingDescriptor.storageMode = .managed
+        let rowBytes = LoomBitmap.rowBytes(side.width)
+        guard let staging = device.makeTexture(descriptor: stagingDescriptor),
+              let total = LoomTexturePixels.bufferSize(height: side.height, bytesPerRow: rowBytes),
+              let drained = queue.makeCommandBuffer(),
+              let blit = drained.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: side.width, height: side.height, depth: 1),
+                  to: staging, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0))
+        blit.synchronize(resource: staging)
+        blit.endEncoding()
+        drained.commit()
+        drained.waitUntilCompleted()
+        guard drained.status == .completed else { return nil }
+        var pixels = [UInt8](repeating: 0, count: total)
+        staging.getBytes(&pixels, bytesPerRow: rowBytes, from: MTLRegionMake2D(0, 0, side.width, side.height), mipmapLevel: 0)
+        LoomTexturePixels.flipRowsVertically(&pixels, width: side.width, height: side.height, bytesPerRow: rowBytes)
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: side.width, height: side.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: rowBytes,
+                       space: LoomRasterSpace.sRGB, bitmapInfo: CGBitmapInfo(rawValue: LoomBitmap.bgra),
+                       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    private static func mirrored(_ root: CALayer) -> CGImage? {
+        let side = pixels(root.bounds.size)
+        let mirror = GPUIMirror()
+        mirror.resources.asynchronousPixels = .max
+        let frame = mirror.frame(root: root, size: root.bounds.size, scale: scale, time: CACurrentMediaTime())
+        guard let data = LoomGPUIRenderer.call(["render", side.width, side.height, Double(scale), frame.data]) as? Data,
+              GPUICapturePlan.isValidMirrorPayload(byteCount: data.count, width: side.width, height: side.height),
+              let provider = CGDataProvider(data: data as CFData) else {
+            NSLog("Loom GPUI capture: the renderer refused %d bytes", frame.byteCount)
+            return nil
+        }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        return CGImage(width: side.width, height: side.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side.width * 4,
+                       space: LoomRasterSpace.sRGB, bitmapInfo: info, provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    }
+
+    private static func record(_ window: NSWindow, _ root: CALayer) {
+        guard let dump else { return }
+        if let image = composed(window, below: nil, layers: layers(root, masked: false)) {
+            try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: dump.appendingPathComponent("same.png"))
+        }
+        var lines: [String] = []
+        describe(root, depth: 0, kinds: GPUIMirror(), into: &lines)
+        try? lines.joined(separator: "\n").write(to: dump.appendingPathComponent("tree.txt"), atomically: true, encoding: .utf8)
+    }
+
+    private static func describe(_ layer: CALayer, depth: Int, kinds: GPUIMirror, into lines: inout [String]) {
+        guard GPUICapturePlan.shouldDescribe(isHidden: layer.isHidden, opacity: layer.opacity, depth: depth) else { return }
+        lines.append(GPUICapturePlan.formatDescriptionLine(.init(
+            depth: depth,
+            typeName: "\(type(of: layer))",
+            ownerName: layer.delegate.map { "\(type(of: $0))" },
+            frame: layer.frame,
+            kind: "\(kinds.classify(layer).kind)",
+            backgroundHex: layer.backgroundColor.map { kinds.color($0) },
+            contentsDescription: layer.contents.map { CFCopyTypeIDDescription(CFGetTypeID($0 as AnyObject)) as String? ?? "?" },
+            clips: layer.masksToBounds,
+            maskTypeName: layer.mask.map { "\(type(of: $0))" },
+            flipped: layer.isGeometryFlipped,
+            filtersText: layer.filters?.isEmpty == false ? "\(layer.filters ?? [])" : nil,
+            blendText: layer.compositingFilter.map { "\($0)" },
+            cornerRadius: layer.cornerRadius,
+            opacity: layer.opacity,
+            zPosition: layer.zPosition,
+            animationKeys: layer.animationKeys()
+        )))
+        for child in layer.sublayers ?? [] { describe(child, depth: depth + 1, kinds: kinds, into: &lines) }
+    }
 }
 #endif
