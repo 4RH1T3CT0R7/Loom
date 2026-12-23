@@ -677,17 +677,19 @@ final class Painter {
             let name = particles.names[cell], side = CGSize(width: particles.sides[cell], height: particles.sides[cell])
             let art = name.isEmpty ? nil : images.art(name), base = name.isEmpty ? side : images.size(name) ?? side
             for spark in particles.sparks[range] {
+                let ink = spark.ink.opaque(1), tint = particles.tinted[cell] ? ink : nil
                 let size = CGSize(width: base.width * spark.scale, height: base.height * spark.scale)
                 let rect = CGRect(x: spark.x - size.width / 2, y: spark.y - size.height / 2, width: size.width, height: size.height)
                 switch art {
-                case let .vector(vector, _)?:
+                case let .vector(vector, icon)?:
                     var rotated = c
+                    rotated.alpha *= spark.ink.a
                     rotated.t = Affine.translation(-spark.x, -spark.y).then(.rotation(spark.turn)).then(.translation(spark.x, spark.y)).then(c.t)
-                    rotated.vector(vector, rect, current: spark.ink, tint: spark.ink)
+                    rotated.vector(vector, rect, current: ink, tint: tint ?? icon.tint.flatMap { ColorRef(string: $0) }.map { palette.ink($0, "text") })
                 case let .bitmap(id, _)?:
                     var faded = c
                     faded.alpha *= spark.ink.a
-                    _ = faded.image(id, rect, picture: rect, Radii(), time: time, tint: spark.ink.opaque(1))
+                    _ = faded.image(id, rect, picture: rect, Radii(), time: time, tint: tint)
                 case nil:
                     c.fill(rect, Radii(Double(min(size.width, size.height)) / 2), spark.ink)
                 }
