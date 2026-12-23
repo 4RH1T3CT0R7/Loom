@@ -87,6 +87,12 @@ struct Canvas {
         return canvas
     }
 
+    func opaque(_ opacity: Double) -> Canvas {
+        var canvas = self
+        canvas.alpha = opacity
+        return canvas
+    }
+
     func shaped(_ rect: CGRect, _ radii: Radii) -> (Area, Radii) {
         let area = t.area(rect), radii = radii.isZero ? radii : radii.map { $0 * t.magnitude }
         guard !clips.isEmpty else { return (area, radii) }
@@ -97,14 +103,16 @@ struct Canvas {
         return (shape.rect == whole ? area : points(shape.rect), shape.radii.map { $0 / scale })
     }
 
-    func pixels(_ area: Area) -> CGRect {
+    func pixels(_ area: Area) -> CGRect { edges(area).rect }
+
+    func edges(_ area: Area) -> Area {
         func round(_ v: Double) -> Double { (abs(v) - 0.5).rounded(.up) * (v < 0 ? -1 : 1) }
         func edges(_ low: Double, _ high: Double) -> (Double, Double) {
             let low = Double(Float(low) * Float(scale)), high = Double(Float(high) * Float(scale)), from = round(low), to = round(high)
             return from == to && (0.49..<1).contains(high - low) ? (low.rounded(.down), low.rounded(.down) + 1) : (from, max(from, to))
         }
         let (left, right) = edges(area.left, area.right), (top, bottom) = edges(area.top, area.bottom)
-        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        return Area(left: left, top: top, right: right, bottom: bottom)
     }
 
     func points(_ r: CGRect) -> Area {
