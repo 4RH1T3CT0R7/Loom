@@ -38,6 +38,8 @@ mod network;
 #[cfg(target_os = "linux")]
 mod parent;
 mod passes;
+#[cfg(target_os = "linux")]
+mod pasteboard;
 mod pinch;
 mod pointer;
 #[cfg(target_os = "linux")]
@@ -59,6 +61,8 @@ mod processes;
 #[cfg(target_os = "windows")]
 mod protection;
 mod scroll;
+#[cfg(target_os = "linux")]
+mod search;
 #[cfg(target_os = "linux")]
 mod secrets;
 mod shade;

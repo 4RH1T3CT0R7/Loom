@@ -154,6 +154,24 @@ final class CardTests: XCTestCase {
         XCTAssertEqual(Desktop.card?.frame.height, 196)
     }
 
+    func testAnAnimatedUpdateMovesInsideAModal() throws {
+        _ = try openModal("""
+        meta width = 300
+        state on = false
+        ZStack(alignment: .topLeading) { Rect().fill("#ff0000").frame(width: 40, height: 40).offset(x: on ? 100 : 0).id("box") }.fillWidth().frame(height: 100).onTap { withAnimation(1) { on = !on } }.id("area")
+        """)
+        try tap("area")
+        let modal = try XCTUnwrap(top)
+        XCTAssertNotNil(modal.painter.wake)
+        for (seconds, x) in [(0.0, 0.0), (0.5, 100 * LoomCurve(kind: .timing("easeOut"), duration: 1, delay: 0).progress(at: 0.5)), (0.5, 100), (0, 100)] {
+            draw(after: seconds)
+            var box: Element?
+            modal.runtime.root.forEachDescendant { if $0.style.id == "box" { box = $0 } }
+            XCTAssertEqual(modal.painter.shown(try XCTUnwrap(box)).look.turn.x, x, accuracy: 1e-6)
+        }
+        XCTAssertNil(modal.painter.wake)
+    }
+
     func testTheListScrollsUnderTheHeaderAndShowsItsEdge() throws {
         for (meta, edges) in [("", [0, 1]), ("meta headerActive = true\n", [1, 1]), ("meta headerEdge = false\n", [0, 0])] {
             let frame = try openModal("title \"Rows\"\n" + meta + """
@@ -367,6 +385,31 @@ final class CardTests: XCTestCase {
         XCTAssertEqual(page?.runtime.value(of: "clicks"), .int(0))
     }
 
+    func testAPopoverReportsAClickedStepWhenItCloses() throws {
+        let frame = try openPopover(), below = CGPoint(x: frame.midX, y: frame.maxY + 60)
+        XCTAssertTrue(Desktop.close())
+        try write("popover", """
+        meta presentation = "popover"
+        meta width = 200
+        meta height = 100
+        state picks = []
+        VStack(spacing: 0) {
+            StepSlider(value: 0, steps: ["A", "B", "C"]).padding(h: 14, v: 12).fillWidth().onChange { picks = picks + [newValue] }.id("steps")
+        }
+        """)
+        let ways: [() throws -> Void] = [{ self.move(to: below); self.draw(after: 0.25) }, { self.click(below) }, { try self.press("escape") }]
+        for leave in ways {
+            try tap("open")
+            let popover = top, steps = try place("steps")
+            click(CGPoint(x: steps.maxX - 14, y: steps.minY + 47))
+            XCTAssertEqual(popover?.runtime.value(of: "picks"), .list([]))
+            try leave()
+            XCTAssertNil(Desktop.card)
+            draw(after: 1)
+            XCTAssertEqual(popover?.runtime.value(of: "picks"), .list([.int(2)]))
+        }
+    }
+
     func testAModalReplacesThePopoverThatOpensIt() throws {
         _ = try openPopover("on key(name) { text = name }\non next() { emit(\"open\", \"modal\") }")
         try write("modal", "meta presentation = \"modal\"\nRect().frame(height: 60)")
@@ -507,6 +550,36 @@ final class CardTests: XCTestCase {
         let nodes = try XCTUnwrap(Desktop.screen?.accessNodes())
         XCTAssertEqual(nodes.filter { $0.element.style.id == "open" }.count, 1)
         XCTAssertEqual(nodes.filter { $0.element.style.id == "own" }.count, 1)
+    }
+
+    func testAssistiveTechnologySeesOnlyTheEditMenuOfACard() throws {
+        for isModal in [true, false] {
+            _ = isModal ? try openModal("meta closeButton = true\nstate text = \"\"\nVStack { TextField(\"Text\", text: $text).id(\"own\").frame(width: 200, height: 30) }")
+                : try openPopover("meta acceptsFocus = true")
+            let window = try XCTUnwrap(Desktop.screen), field = try place("own")
+            let close = try XCTUnwrap(window.accessNodes().first { isModal ? $0.label == "Close" : $0.element.style.id == "done" })
+            mouse(1, Float(field.midX), Float(field.midY), 1, 1, 0)
+            draw()
+            XCTAssertEqual(window.accessNodes().map(\.label), EditMenu.Command.editing.map(\.title))
+            close.screen?.perform(close, .press, value: .nan, text: "")
+            XCTAssertNotNil(Desktop.card)
+            try press("escape")
+            close.screen?.perform(close, .press, value: .nan, text: "")
+            XCTAssertNil(Desktop.card)
+        }
+    }
+
+    func testAScreenReaderSetsAMenuSliderWithoutLeavingTheFieldOfACard() throws {
+        _ = try openPopover("meta acceptsFocus = true")
+        try tap("own")
+        var values: [Double] = []
+        let row = Value.record(["title": .string("Speed"), "slider": .record(["max": .int(2), "value": .int(1)])])
+        XCTAssertEqual(top?.showMenu([row], slide: { _, _, value, _ in values.append(value) }) { _ in }, true)
+        let window = try XCTUnwrap(Desktop.screen), slider = try XCTUnwrap(window.accessNodes().first)
+        window.described = [Screen.Described(id: slider.id, part: slider.part): slider]
+        window.perform(slider.id, part: slider.part, action: Access.Action.edit.rawValue, value: 1.5, text: "")
+        XCTAssertEqual(values, [1.5])
+        XCTAssertEqual(top?.holdsKeyboard, true)
     }
 
     func testStepsAndPicturesFindTheElementsOfACard() throws {
