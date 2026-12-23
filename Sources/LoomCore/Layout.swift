@@ -573,8 +573,13 @@ public final class LayoutEngine {
     @inline(__always)
     private func markMoved(_ e: Element, to origin: CGPoint) {
         noteMove(e, to: origin)
-        e.touched = true
         e.dirty.insert(.moved)
+        touch(e)
+    }
+
+    @inline(__always)
+    private func touch(_ e: Element) {
+        e.touched = true
         var p = e.parent
         while let x = p, x.kind.isTransparent || !x.touched {
             x.touched = true
@@ -630,6 +635,7 @@ public final class LayoutEngine {
         let ownChanged = (e.storedDirection ^ bits) & Element.directionRTL != 0
         e.storedDirection = bits
         guard ownChanged else { return }
+        touch(e)
         if e.storedStyle.anchor != .null { e.dirty.insert(.paint) }
         if e.kind == .hscroll, !e.storedStyle.pager {
             e.contentSize = .zero
@@ -1051,8 +1057,6 @@ public final class LayoutEngine {
             return CGSize(width: 20, height: 20)
         case .radialProgress, .infiniteProgress, .voiceBlob:
             return CGSize(width: 40, height: 40)
-        case .waveform:
-            return CGSize(width: inner.width.isFinite ? inner.width : 200, height: 34)
         case .storyRing:
             return CGSize(width: 40, height: 40)
         case .glassWave:
@@ -1275,13 +1279,8 @@ public final class LayoutEngine {
         if c.frame != target {
             if c.frame.origin != target.origin { noteMove(c, to: target.origin) }
             c.frame = target
-            c.touched = true
             c.dirty.insert(.moved)
-            var p = c.parent
-            while let x = p, x.kind.isTransparent || !x.touched {
-                x.touched = true
-                p = x.parent
-            }
+            touch(c)
         }
     }
 
@@ -1292,13 +1291,8 @@ public final class LayoutEngine {
         if c.frame.origin != target.origin {
             noteMove(c, to: target.origin)
             c.frame.origin = target.origin
-            c.touched = true
             c.dirty.insert(.moved)
-            var p = c.parent
-            while let x = p, x.kind.isTransparent || !x.touched {
-                x.touched = true
-                p = x.parent
-            }
+            touch(c)
         }
         return true
     }
