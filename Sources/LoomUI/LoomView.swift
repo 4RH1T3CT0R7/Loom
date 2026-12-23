@@ -843,6 +843,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         var listRow: ObjectIdentifier? = nil
     }
     private(set) var natives: [ObjectIdentifier: LoomNativeControl] = [:]
+    var sceneProjections: [ObjectIdentifier: CALayer] = [:]
     var pointerObservers: [Int: () -> Void] = [:]
     var nextPointerObserver = 0
     private var retiredControls: [AnyObject] = []
@@ -1096,6 +1097,13 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         handling -= 1
         if handled { updateNow() }
         return handled
+    }
+
+    package func handleTick(_ elapsed: Double) {
+        handling += 1
+        let handled = runtime.handle("tick", [.double((elapsed * 10000).rounded() / 10000)])
+        handling -= 1
+        if handled { updateIfPending() }
     }
 
     private var retiringLazyRuntime = false
@@ -2407,6 +2415,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 if turnsWithCube || cubeFollowers.contains(id) { followCube(control, e, id: id) }
                 continue
             }
+            if control is LoomSceneProjectedControl { projectIntoScene(control, frame: frame, in: container?.content) }
             let motion = runtime.hasTransitions && e.kind == .media && (container == nil || control.followsAncestorOpacity) ? LoomNativeMotion.owner(e) : nil
             let moveMotion = container == nil && !renderer.suppressesLayoutAnimations ? motion : nil
             if let motion, motion.exit != nil {
@@ -2753,6 +2762,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func retire(_ control: AnyObject?) {
         guard let control else { return }
+        unprojectFromScene(control)
         if let tokens = control as? LoomTokenFieldControl {
             tokens.field.detach()
             tokenFieldControls -= 1
@@ -3154,6 +3164,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public func releaseNativeControl(for e: Element) -> LoomNativeControl? {
         let id = ObjectIdentifier(e)
         guard let control = natives.removeValue(forKey: id) else { return nil }
+        unprojectFromScene(control)
         controlTimelines[id] = nil
         releasedNatives.add(e)
         let view = control.view

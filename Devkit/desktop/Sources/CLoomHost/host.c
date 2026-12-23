@@ -34,6 +34,7 @@ void loom_round_begin(void) { }
 void loom_round_end(float x, float y, float w, float h, float tl, float tr, float br, float bl, bool smooth) { }
 bool loom_fade_begin(void) { return 0; }
 bool loom_fade_end(float opacity) { return 0; }
+bool loom_mix_end(uint32_t mode, bool linear, float opacity) { return 0; }
 void loom_shade_begin(void) { }
 bool loom_shade_end(float dx, float dy, float sigma, uint32_t color) { return 0; }
 bool loom_turn_begin(void) { return 0; }
@@ -41,6 +42,8 @@ void loom_turn_clip(float x, float y, float w, float h, float tl, float tr, floa
 bool loom_turn_end(float a, float b, float c, float d, float tx, float ty, float opacity) { return 0; }
 void loom_bend_begin(void) { }
 bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas) { return 0; }
+void loom_effect_begin(float x, float y, float w, float h, float reach) { }
+bool loom_effect_end(uint32_t kind, float time, float x, float y, float w, float h, float across, float down, LoomBendValues starts, uint32_t columns) { return 0; }
 bool loom_pixels_paint(LoomPixels bgra, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) { return 0; }
 bool loom_drawing_begin(uint32_t width, uint32_t height) { return 0; }
 void loom_drawing_place(LoomMatrix matrix) { }
