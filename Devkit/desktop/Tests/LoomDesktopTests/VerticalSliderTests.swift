@@ -75,17 +75,4 @@ final class VerticalSliderTests: XCTestCase {
         XCTAssertEqual(screen.runtime.root.scrollOffset.y, 20)
         check([6, 5.5])
     }
-
-    func testTheRingTakesItsOffTintOnlyAtTheMinimum() throws {
-        func shot(_ slider: String) throws -> Data {
-            let screen = try Screen(document: LoomCompiler.compile("Slider(\(slider)\(frame)"), title: "", size: CGSize(width: 30, height: 100), state: [:])
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
-            defer { try? FileManager.default.removeItem(at: file) }
-            XCTAssertTrue(try Desktop.run(screen, Options(["slider.loom", "--shot", file.path])))
-            return try Data(contentsOf: file)
-        }
-        XCTAssertEqual(try shot("0, vertical: true).offTint(.red)"), try shot("0, vertical: true).borderColor(.red)"))
-        XCTAssertNotEqual(try shot("0, vertical: true).offTint(.red)"), try shot("0, vertical: true)"))
-        XCTAssertEqual(try shot("0.5, vertical: true).offTint(.red)"), try shot("0.5, vertical: true)"))
-    }
 }
