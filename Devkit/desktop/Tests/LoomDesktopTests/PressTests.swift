@@ -466,4 +466,72 @@ final class PressTests: XCTestCase {
         }
         XCTAssertEqual(events, ["tap", "double 30 40", "tap"])
     }
+
+    private func clicks(_ source: String, at points: [(CGPoint, Int)]) throws -> [String] {
+        let size = CGSize(width: 100, height: 100)
+        let screen = try Screen(document: LoomCompiler.compile(source), title: "", size: size, state: [:])
+        var events: [String] = []
+        screen.emitted = { name, args in
+            events.append(([name] + args.map(\.text)).joined(separator: " "))
+            return true
+        }
+        screen.frame(size, scale: 1, time: 0)
+        for (point, clicks) in points {
+            screen.down(point, button: 0, clicks: clicks, modifiers: 0)
+            screen.up(point, button: 0, clicks: clicks, modifiers: 0)
+        }
+        return events
+    }
+
+    func testAnInnerDoubleTapOrPressKeepsTheTapOfTheViewAroundIt() throws {
+        let source = """
+        VStack(spacing: 0) {
+            Rect().frame(width: 100, height: 50).onDoubleTap { emit("like") }
+            Rect().frame(width: 100, height: 50).onPress { emit("press", pressed) }
+        }.onTap { emit("open") }
+        """
+        let upper = CGPoint(x: 50, y: 25), lower = CGPoint(x: 50, y: 75)
+        XCTAssertEqual(try clicks(source, at: [(upper, 1), (upper, 2)]), ["open", "like", "open"])
+        XCTAssertEqual(try clicks(source, at: [(lower, 1)]), ["press true", "press false", "open"])
+    }
+
+    func testATappableChildKeepsTheDoubleTapOfItsRow() throws {
+        let source = """
+        VStack(spacing: 0) {
+            Rect().frame(width: 100, height: 50).onTap { emit("child") }
+            Rect().frame(width: 100, height: 50).onTap { emit("child") }.tapOnPress()
+        }.onDoubleTap { emit("double") }
+        """
+        let upper = CGPoint(x: 50, y: 25), lower = CGPoint(x: 50, y: 75)
+        XCTAssertEqual(try clicks(source, at: [(upper, 1), (upper, 2)]), ["child", "double", "child"])
+        XCTAssertEqual(try clicks(source, at: [(lower, 1), (lower, 2)]), ["child", "child", "double"])
+    }
+
+    func testSelectingAWordRunsNoDoubleTapAroundIt() throws {
+        let source = """
+        VStack(spacing: 0) {
+            Text("Words").selectable().frame(width: 100, height: 40)
+            TextField("Name").frame(width: 100, height: 60)
+        }.onDoubleTap { emit("double") }
+        """
+        XCTAssertEqual(try clicks(source, at: [(CGPoint(x: 10, y: 20), 2), (CGPoint(x: 50, y: 70), 2)]), [])
+    }
+
+    func testAHoldOnAPressViewReachesTheLongPressAroundIt() throws {
+        let document = try LoomCompiler.compile("""
+        VStack { Rect().frame(width: 100, height: 100).onPress { } }.onLongPress { emit("hold") }
+        """)
+        let size = CGSize(width: 100, height: 100), point = CGPoint(x: 50, y: 50)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        screen.clock.uptime = { 0 }
+        var events: [String] = []
+        screen.emitted = { name, _ in events.append(name); return true }
+        screen.frame(size, scale: 1, time: 0)
+        XCTAssertEqual(screen.holdDelay(point), 0.35)
+        screen.hold(point)
+        XCTAssertEqual(events, ["hold"])
+        screen.down(point, button: 0, clicks: 1, modifiers: 0)
+        screen.frame(size, scale: 1, time: 1)
+        XCTAssertEqual(events, ["hold", "hold"])
+    }
 }

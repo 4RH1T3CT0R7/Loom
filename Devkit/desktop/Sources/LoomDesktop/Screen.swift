@@ -407,6 +407,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
     }
 
+    private func target(at p: CGPoint) -> (element: Element, local: CGPoint)? { hit(p, Self.tappable) ?? hit(p, Self.interactive) }
+
     static func modifiers(_ mask: UInt32) -> Value {
         let names: [(bit: UInt32, name: String)] = [(1, "shift"), (8, "cmd"), (4, "option"), (2, "ctrl")]
         return .list(names.filter { mask & $0.bit != 0 }.map { .string($0.name) })
@@ -931,7 +933,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             grab(at: p)
             pressRow(at: p)
         }
-        guard let (e, local) = hit(p, Self.interactive) else {
+        guard let (e, local) = target(at: p) else {
             startPress()
             return
         }
@@ -1092,7 +1094,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if drop(at: p, modifiers: modifiers) || buttonPressCancelled { return }
         if clearing {
             clearing = false
-            if let (e, local) = hit(p, Self.interactive), e === pressed, clears(e, at: local) { cancelSearch(e) }
+            if let (e, local) = target(at: p), e === pressed, clears(e, at: local) { cancelSearch(e) }
             return
         }
         if let (e, target) = linkOnPress {
@@ -1102,11 +1104,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         guard let e = pressed, !Field.takes(e), e.kind != .slider, e.kind != .stepSlider, e.kind != .chartPreview else { return }
         if e.kind == .chart, hypot(p.x - pressStart.x, p.y - pressStart.y) >= 4 { return }
-        guard !e.style.tapOnPress, let (now, local) = hit(p, { $0 === e }), now === e else { return }
-        if clicks == 2, !e.style.disabled, let action = e.style.onDoubleTap {
+        guard let (now, local) = hit(p, { $0 === e }), now === e else { return }
+        if clicks == 2, let (e, local) = hit(p, { $0.style.onDoubleTap != nil && !$0.style.disabled }), let action = e.style.onDoubleTap {
             runtime.perform(action: action, on: e, arguments: [.double(Double(local.x)), .double(Double(local.y))], directInput: true)
         }
-        activate(e, local, p, modifiers)
+        if !e.style.tapOnPress { activate(e, local, p, modifiers) }
     }
 
     private func offerSelection() {
@@ -1406,14 +1408,14 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func holdDelay(_ p: CGPoint) -> Double? {
         if painter.menu != nil { return nil }
         if let child = child(p) { return child.holdDelay(child.local(p)) }
-        if !onLink(p), let e = hit(p, Self.interactive)?.element, e.style.onLongPress != nil, !e.style.disabled { return e.style.longPressDelay ?? 0.35 }
+        if !onLink(p), let e = target(at: p)?.element, e.style.onLongPress != nil, !e.style.disabled { return e.style.longPressDelay ?? 0.35 }
         guard let e = hit(p, { $0.style.onMenu != nil || Field.takes($0) && !KeyEntry.holds($0) && !$0.style.disabled })?.element, e.style.onMenu != nil, !yields(e, at: p) else { return nil }
         return 0.5
     }
 
     func hold(_ p: CGPoint) {
         if let child = child(p) { return child.hold(child.local(p)) }
-        guard !onLink(p), let e = hit(p, Self.interactive)?.element, !e.style.disabled, let action = e.style.onLongPress else { return menu(p) }
+        guard !onLink(p), let e = target(at: p)?.element, !e.style.disabled, let action = e.style.onLongPress else { return menu(p) }
         runtime.perform(action: action, on: e, directInput: true)
         loom_host_redraw()
     }
