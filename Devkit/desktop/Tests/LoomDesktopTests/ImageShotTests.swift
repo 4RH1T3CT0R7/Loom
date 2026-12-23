@@ -42,4 +42,17 @@ final class ImageShotTests: XCTestCase {
         XCTAssertNotEqual(try drawn(".tint(.red)"), empty)
         XCTAssertEqual(try drawn(".tint(.red, opacity: 0)"), empty)
     }
+
+    func testAParticleKeepsTheColoursOfItsImage() throws {
+        func drawn(_ arguments: String) throws -> Data {
+            try shot("Particles(birthRate: 1, lifetime: 100, velocity: 0, \(arguments)).frame(width: 40, height: 40)")
+        }
+        XCTAssertEqual(try drawn("image: \"red\""), try shot("Image(\"red\").frame(width: 10, height: 10)"))
+        XCTAssertEqual(try drawn("image: \"photo\""), try shot("Image(\"photo\").frame(width: 32, height: 24)"))
+        XCTAssertEqual(try drawn("image: \"theme:red:green\""), try shot("Image(\"theme:blue:green\").frame(width: 10, height: 10)"))
+        for color in ["color: \"#00ff00\"", "colors: [\"#ffffff\", \"#00ff00\"]"] {
+            XCTAssertEqual(try drawn("image: \"red\", \(color)"), try drawn("image: \"blue\", \(color)"), color)
+        }
+        XCTAssertNotEqual(try drawn("image: \"theme:red:white\", colorRange: 0.9"), try drawn("image: \"theme:red:white\""))
+    }
 }
