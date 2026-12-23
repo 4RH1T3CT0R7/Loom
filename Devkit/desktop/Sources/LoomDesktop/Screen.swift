@@ -34,11 +34,15 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private(set) var size: CGSize
     private var pointer: CGPoint?
     private let hoverHandler = LoomHoverHandler(keepsElement: true)
+    private var cursorChecks = CursorChecks()
     private weak var pressedSpoiler: Element?
     private var pressedLink: (Element, String)?
-    var files: [String] = []
-    private var drops = LoomDropTargets()
+    private let drops = LoomDropSession(LoomDropContents(kinds: DropKinds.files))
     private var dropTargets: [Element] { drops.elements }
+    var files: [String] {
+        get { drops.contents.files }
+        set { drops.contents = LoomDropContents(kinds: DropKinds.files, files: newValue) }
+    }
     private var pressStart = CGPoint.zero
     private(set) var travel: LoomPressTravel?
     private var buttonPressCancelled = false
@@ -368,6 +372,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             GlassClock.frame(time)
         }
         painter.time = time
+        painter.media = clock.media
         painter.reducesMotion = reducesMotion
         painter.tilts.pointer = pointer
         painter.tilts.scale = scale
@@ -389,7 +394,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             child.cancelReorder()
             child.releaseBar()
         }
-        if hoveredChild == nil, pointer != nil { cursor() }
+        if hoveredChild == nil, let pointer {
+            let drawsAgainSoon = swiping || scrolling || !slides.isEmpty || wake.map { $0 <= 1.0 / 30 } == true
+            if cursorChecks.isDue(at: pointer, time: time, drawsAgainSoon: drawsAgainSoon) { cursor() }
+        }
         publish()
         if parent == nil {
             loom_host_shield(showsGuarded)
@@ -440,12 +448,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func hitChildren(_ e: Element, _ p: CGPoint, _ match: (Element, CGPoint) -> Bool) -> (element: Element, local: CGPoint)? {
-        var found: (element: Element, local: CGPoint)?
-        painter.forEachShown(e, backwards: true) { child, look in
-            found = hit(child, look, p, match)
-            return found == nil
+        for (child, look) in painter.shownChildren(e, backwards: true) {
+            if let found = hit(child, look, p, match) { return found }
         }
-        return found
+        return nil
     }
 
     private func hit(_ e: Element, _ p: CGPoint, _ match: (Element, CGPoint) -> Bool) -> (element: Element, local: CGPoint)? {
@@ -454,7 +460,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func hit(_ e: Element, _ look: Look, _ p: CGPoint, _ match: (Element, CGPoint) -> Bool) -> (element: Element, local: CGPoint)? {
-        if e.kind.isTransparent { return hitChildren(e, p, match) }
+        let leaf = !e.hasChildren
+        if e.kind.isTransparent { return leaf ? nil : hitChildren(e, p, match) }
         if look.oneSided, Turn(e).facesAway { return nil }
         let frame = e.frame, side = painter.cubes.rest(e), local: CGPoint
         if let side, !side.shows(side.pose(frame)) { return nil }
@@ -466,9 +473,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         let x = local.x.native, y = local.y.native
         let inside = x >= 0 && y >= 0 && x < frame.size.width.native && y < frame.size.height.native
-        if !inside && look.bounded { return nil }
-        let within = e.kind.isScroll ? CGPoint(x: x + e.scrollOffset.x.native, y: y + e.scrollOffset.y.native) : local
-        if let found = hitChildren(e, within, match) { return found }
+        if !inside && (leaf || look.bounded) { return nil }
+        if !leaf {
+            let within = e.kind.isScroll ? CGPoint(x: x + e.scrollOffset.x.native, y: y + e.scrollOffset.y.native) : local
+            if let found = hitChildren(e, within, match) { return found }
+        }
         guard inside else { return nil }
         if e.style.roundHit {
             let radius = min(e.frame.width, e.frame.height) / 2
@@ -1458,23 +1467,15 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         loom_host_redraw()
     }
 
-    private static func takesFiles(_ e: Element) -> Bool { LoomDropTargets.accepts(e, kinds: DropKinds.files) }
-
     func dragFiles(to p: CGPoint?) {
-        let under = p.flatMap { point in child(point) { Self.interactive($0) || Self.takesFiles($0) } }
+        let under = p.flatMap { point in child(point) { Self.interactive($0) || drops.accepts($0) } }
         if draggedChild !== under { draggedChild?.dragFiles(to: nil) }
         draggedChild = under
         if let under, let p {
             under.files = files
             under.dragFiles(to: under.local(p))
         }
-        let (left, entered) = drops.move(to: LoomDropTargets.chain(from: p.flatMap { hit($0, Self.takesFiles)?.element }, kinds: DropKinds.files))
-        let content = LoomDropContents(kinds: DropKinds.files, files: files).hoverArguments(revealed: true)
-        func report(_ e: Element, _ inside: Bool) {
-            if let action = e.style.onDropHover { runtime.perform(action: action, on: e, arguments: [.bool(inside)] + content) }
-        }
-        for e in left { report(e, false) }
-        for e in entered { report(e, true) }
+        drops.move(over: p.flatMap { hit($0, drops.accepts)?.element }, in: runtime)
         if p == nil { files = [] }
         loom_host_redraw()
     }
@@ -1483,10 +1484,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     func dropFiles(at p: CGPoint) -> Bool {
         dragFiles(to: p)
         var dropped = draggedChild.map { $0.dropFiles(at: $0.local(p)) } ?? false
-        if !dropped, let e = hit(p, { Self.takesFiles($0) && $0.style.onDrop != nil })?.element, let action = e.style.onDrop {
-            runtime.perform(action: action, on: e, arguments: LoomDropContents(kinds: DropKinds.files, files: files).dropArguments)
-            dropped = true
-        }
+        if !dropped { dropped = drops.drop(on: hit(p, drops.lands)?.element, in: runtime) }
         dragFiles(to: nil)
         return dropped
     }
@@ -1499,7 +1497,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             return
         }
         if e.kind == .stepSlider {
-            painter.stepChoice = StepChoice(element: e, position: painter.track(e).position(at: local.x), reported: reportedStep(e), host: hostStep(e))
+            painter.stepChoice = StepChoice(element: e, position: painter.track(e).position(atX: local.x), reported: reportedStep(e), host: hostStep(e))
             return loom_host_redraw()
         }
         let s = e.style, f = fraction(e, at: local), value = s.minValue + f * (s.maxValue - s.minValue)
@@ -1528,7 +1526,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             let travel = e.frame.height - s.padding.top - s.padding.bottom - 16
             fraction = travel > 0 ? (e.frame.height - s.padding.bottom - 8 - local.y) / travel : 1 - local.y / max(1, e.frame.height)
         } else if SeekBar.isLinear(e) {
-            fraction = (local.x - s.padding.leading - 8) / max(1, e.frame.width - s.padding.horizontal - 16)
+            fraction = SeekBar.geometry(e).fraction(atX: local.x, bounds: CGRect(origin: .zero, size: e.frame.size), scale: 1)
         } else {
             fraction = LoomSliderLayout.fraction(atX: local.x - s.padding.leading, width: e.frame.width - s.padding.horizontal, knob: s.lineWidth == nil ? s.knob : nil)
         }
@@ -3006,11 +3004,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         return choice.reported
     }
 
-    private func hostStep(_ e: Element) -> Int { StepOption.index(currentValue(e.style), of: e.style.stepCount) }
+    private func hostStep(_ e: Element) -> Int { LoomStepSliderGeometry.index(of: currentValue(e.style), count: e.style.stepCount) }
 
     func shownStep(_ e: Element) -> Int {
         guard let choice = painter.stepChoice, choice.element === e else { return hostStep(e) }
-        return StepOption.index(Double(choice.position), of: e.style.stepCount)
+        return LoomStepSliderGeometry.index(of: Double(choice.position), count: e.style.stepCount)
     }
 
     private func settle(_ e: Element) {
@@ -3020,7 +3018,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func choose(_ step: Double, in e: Element, until: Double?) {
         guard e.style.stepCount > 0 else { return }
-        let index = StepOption.index(step, of: e.style.stepCount), old = reportedStep(e)
+        let index = LoomStepSliderGeometry.index(of: step, count: e.style.stepCount), old = reportedStep(e)
         painter.stepChoice = StepChoice(element: e, position: CGFloat(index), reported: index, host: hostStep(e), until: until)
         if index != old { change(e, .int(index)) }
     }
