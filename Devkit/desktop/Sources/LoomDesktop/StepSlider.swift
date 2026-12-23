@@ -4,9 +4,15 @@ import LoomCore
 final class StepThumb {
     let element: Element
     var state = LoomStepSliderState()
-    var cancel: (() -> Void)?
+    var waiting: (index: Int, cancel: () -> Void)?
+    var sent: Int?
 
     init(_ element: Element) { self.element = element }
+
+    func stopWaiting() {
+        waiting?.cancel()
+        waiting = nil
+    }
 }
 
 extension Screen {
@@ -26,22 +32,35 @@ extension Screen {
     func slideStep(_ e: Element, to local: CGPoint) {
         let thumb = stepThumb(e), track = painter.track(e)
         if !thumb.state.drag(toX: local.x, in: track),
-           thumb.state.press(at: local, in: track, lifts: painter.glass.enabled, reduceMotion: reducesMotion, time: clock.now) != nil { thumb.cancel?() }
+           thumb.state.press(at: local, in: track, lifts: painter.glass.enabled, reduceMotion: reducesMotion, time: clock.now) != nil { thumb.stopWaiting() }
     }
 
     func releaseStep(_ e: Element) {
         guard !e.style.disabled, !isBusy(e) else { return painter.stepThumbs[ObjectIdentifier(e)] = nil }
-        guard let thumb = painter.stepThumbs[ObjectIdentifier(e)], let release = thumb.state.release(reduceMotion: reducesMotion, time: clock.now), release.changes else { return }
-        thumb.cancel = clock.schedule(LoomStepSliderMotion.applyDelay) { [weak self, weak thumb] in
-            guard let self, let e = thumb?.element, !e.style.disabled, !self.isBusy(e), LoomLazyAnchor.isAttached(e, in: self.runtime) else { return }
-            self.change(e, .int(release.index))
-        }
+        guard let thumb = painter.stepThumbs[ObjectIdentifier(e)], let release = thumb.state.release(reduceMotion: reducesMotion, time: clock.now),
+              release.changes || (thumb.sent ?? release.index) != release.index else { return }
+        thumb.waiting = (release.index, clock.schedule(LoomStepSliderMotion.applyDelay) { [weak self, weak thumb] in
+            if let self, let thumb { self.report(thumb) }
+        })
+    }
+
+    private func report(_ thumb: StepThumb) {
+        guard let index = thumb.waiting?.index else { return }
+        thumb.stopWaiting()
+        guard !thumb.element.style.disabled, LoomLazyAnchor.isAttached(thumb.element, in: runtime) else { return }
+        thumb.sent = index
+        change(thumb.element, .int(index))
+    }
+
+    func reportSteps() {
+        for thumb in painter.stepThumbs.values { report(thumb) }
+        for child in nestedScreens { child.reportSteps() }
     }
 
     func chooseStep(_ step: Double, in e: Element) {
         let thumb = stepThumb(e)
         guard let index = thumb.state.step(LoomStepSliderGeometry.index(of: step, count: e.style.stepCount) - thumb.state.current) else { return }
-        thumb.cancel?()
+        thumb.stopWaiting()
         change(e, .int(index))
     }
 
@@ -49,8 +68,8 @@ extension Screen {
         for (id, thumb) in painter.stepThumbs {
             let e = thumb.element
             _ = thumb.state.show(currentValue(e.style), count: e.style.stepCount, changed: false, at: time)
-            let rests = e !== dragged && thumb.state.heldUntil == nil && thumb.state.settle(at: time) == nil
-            if rests || e.style.disabled || isBusy(e) || !LoomLazyAnchor.isAttached(e, in: runtime) { painter.stepThumbs[id] = nil }
+            let rests = e !== dragged && thumb.waiting == nil && thumb.state.heldUntil == nil && thumb.state.settle(at: time) == nil
+            if rests || e.style.disabled || !LoomLazyAnchor.isAttached(e, in: runtime) { painter.stepThumbs[id] = nil }
         }
     }
 }

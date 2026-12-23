@@ -101,13 +101,16 @@ final class StepSliderTests: XCTestCase {
         XCTAssertEqual(try shot(screen), second)
     }
 
-    func testADisabledSliderDropsItsDrag() throws {
-        let screen = try open(#"["1h", "1d", "1w", "Never"]"#, modifier: ".padding(h: 14, v: 12).disabled(locked)", meta: "state locked = false")
-        drag(screen, [14, 201])
-        screen.show(["locked": .bool(true)])
-        screen.frame(size, scale: 1, time: 0)
-        release(screen, 201)
-        XCTAssertEqual(picked, [])
+    func testADisabledOrBusySliderDropsItsDrag() throws {
+        for modifier in ["disabled", "busy"] {
+            let screen = try open(#"["1h", "1d", "1w", "Never"]"#, modifier: ".padding(h: 14, v: 12).\(modifier)(locked)", meta: "state locked = false")
+            drag(screen, [14, 201])
+            screen.show(["locked": .bool(true)])
+            screen.frame(size, scale: 1, time: 0)
+            XCTAssertNil(thumb(screen, at: 0), modifier)
+            release(screen, 201)
+            XCTAssertEqual(picked, [], modifier)
+        }
     }
 
     func testAClickReportsItsStepOnceTheThumbHasSettled() throws {
@@ -161,18 +164,41 @@ final class StepSliderTests: XCTestCase {
         }
     }
 
-    func testADisabledOrBusySliderDropsItsPendingClick() throws {
-        for modifier in ["disabled", "busy"] {
-            let screen = try open(#"["1h", "1d", "1w", "Never"]"#, modifier: ".padding(h: 14, v: 12).\(modifier)(locked)", meta: "state locked = false")
+    func testADisabledSliderDropsItsPendingClick() throws {
+        let screen = try open(#"["1h", "1d", "1w", "Never"]"#, modifier: ".padding(h: 14, v: 12).disabled(locked)", meta: "state locked = false")
+        click(screen, 386)
+        screen.show(["locked": .bool(true)])
+        screen.frame(size, scale: 1, time: 0.2)
+        XCTAssertNil(thumb(screen, at: 0.2))
+        screen.show(["locked": .bool(false)])
+        screen.frame(size, scale: 1, time: 0.3)
+        screen.frame(size, scale: 1, time: 0.5)
+        XCTAssertEqual(picked, [])
+    }
+
+    func testABusySliderReportsAnEarlierClickAndKeepsItsThumb() throws {
+        for busyAt in [0.2, 0.42] {
+            picked = []
+            let screen = try open(#"["1h", "1d", "1w", "Never"]"#, modifier: ".padding(h: 14, v: 12).busy(saving)", change: "saving = true; ", meta: "state saving = false")
             click(screen, 386)
-            screen.show(["locked": .bool(true)])
-            screen.frame(size, scale: 1, time: 0.2)
-            XCTAssertNil(thumb(screen, at: 0.2))
-            screen.show(["locked": .bool(false)])
-            screen.frame(size, scale: 1, time: 0.3)
-            screen.frame(size, scale: 1, time: 0.5)
-            XCTAssertEqual(picked, [], modifier)
+            if busyAt < 0.42 { screen.show(["saving": .bool(true)]) }
+            for time in [busyAt, 0.42, 1] {
+                screen.frame(size, scale: 1, time: time)
+                XCTAssertEqual(screen.accessNodes().first?.value, "Never")
+                XCTAssertEqual(picked, time < 0.42 ? [] : ["3"])
+            }
+            screen.show(["step": .int(3), "saving": .bool(false)])
+            screen.frame(size, scale: 1, time: 1.1)
+            XCTAssertEqual(screen.accessNodes().first?.value, "Never")
+            screen.frame(size, scale: 1, time: 3)
+            XCTAssertEqual(picked, ["3"])
         }
+    }
+
+    func testAClickTakenBackBeforeItsReportReportsNothing() throws {
+        let screen = try open(#"["1h", "1d", "1w", "Never"]"#)
+        click(screen, 386)
+        XCTAssertNil(press(screen, 14))
     }
 
     func testEverySliderReportsItsOwnClickUnlessItIsGone() throws {
@@ -205,7 +231,7 @@ final class StepSliderTests: XCTestCase {
         let screen = try open(#"["1h", "1d", "1w", "Never"]"#, change: "")
         XCTAssertEqual(press(screen, 386), "3")
         XCTAssertEqual(press(screen, 386), "3")
-        XCTAssertNil(press(screen, 14))
+        XCTAssertEqual(press(screen, 14), "0")
         XCTAssertEqual(press(screen, 386), "3")
         XCTAssertEqual(try XCTUnwrap(screen.painter.wake), 1, accuracy: 0.001)
         XCTAssertEqual(screen.accessNodes().first?.value, "Never")
