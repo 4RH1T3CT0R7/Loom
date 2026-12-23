@@ -38,7 +38,10 @@ extension Screen {
     func cancelToggle() -> Bool {
         var cancelled = false
         for child in nested.values where child.cancelToggle() { cancelled = true }
-        guard dropToggle() else { return cancelled }
+        guard let held = painter.toggleDrag?.element else { return cancelled }
+        painter.toggleDrag = nil
+        painter.lenses[ObjectIdentifier(held)] = nil
+        painter.look(held).slide = nil
         painter.pressed = nil
         endPress()
         loom_host_redraw()

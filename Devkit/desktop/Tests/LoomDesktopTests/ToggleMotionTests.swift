@@ -101,6 +101,23 @@ final class ToggleMotionTests: XCTestCase {
         XCTAssertFalse(rest.wakes)
     }
 
+    func testEscapePutsTheThumbBackAtOnce() throws {
+        let screen = try open("Toggle(isOn: $on)")
+        for x in [10, 30] as [CGFloat] {
+            let start = Double(x)
+            screen.down(CGPoint(x: 10, y: 12), button: 0, clicks: 1, modifiers: 0)
+            screen.move(CGPoint(x: x, y: 12), held: true)
+            _ = try draw(screen, at: start)
+            let held = try draw(screen, at: start + 1.1)
+            XCTAssertEqual([held.place, held.slide.lift], [x == 30 ? 1 : 0, 1])
+            XCTAssertTrue(screen.takes("escape", modifiers: 0))
+            let back = try draw(screen, at: start + 1.1)
+            XCTAssertEqual([back.place, back.slide.lift, back.slide.offset], [0, 0, 0])
+            XCTAssertFalse(back.wakes)
+            screen.up(CGPoint(x: x, y: 12), button: 0, clicks: 1, modifiers: 0)
+        }
+    }
+
     func testReducedMotionMovesTheThumbAtOnce() throws {
         let supported = GlassSetting.supported
         defer { GlassSetting.supported = supported }
