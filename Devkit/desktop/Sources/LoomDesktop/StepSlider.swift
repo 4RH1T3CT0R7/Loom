@@ -1,19 +1,57 @@
 import Foundation
 import LoomCore
 
-struct StepChoice {
-    static let hold = 1.0
-
+final class StepThumb {
     let element: Element
-    var position: CGFloat
-    var reported: Int
-    var host: Int
-    var until: Double?
+    var state = LoomStepSliderState()
+    var cancel: (() -> Void)?
 
-    func holds(at time: Double) -> Bool {
-        let s = element.style
-        guard let until, time < until, !s.disabled, reported < s.stepCount else { return false }
-        return LoomStepSliderGeometry.index(of: s.value, count: s.stepCount) != reported
+    init(_ element: Element) { self.element = element }
+}
+
+extension Screen {
+    private func stepThumb(_ e: Element) -> StepThumb {
+        if let thumb = painter.stepThumbs[ObjectIdentifier(e)] { return thumb }
+        let thumb = StepThumb(e)
+        _ = thumb.state.show(currentValue(e.style), count: e.style.stepCount, changed: false, at: clock.now)
+        painter.stepThumbs[ObjectIdentifier(e)] = thumb
+        return thumb
+    }
+
+    func shownStep(_ e: Element) -> Int {
+        let value = painter.stepThumbs[ObjectIdentifier(e)].map { Double($0.state.target) } ?? currentValue(e.style)
+        return LoomStepSliderGeometry.index(of: value, count: e.style.stepCount)
+    }
+
+    func slideStep(_ e: Element, to local: CGPoint) {
+        let thumb = stepThumb(e), track = painter.track(e)
+        if !thumb.state.drag(toX: local.x, in: track),
+           thumb.state.press(at: local, in: track, lifts: painter.glass.enabled, reduceMotion: reducesMotion, time: clock.now) != nil { thumb.cancel?() }
+    }
+
+    func releaseStep(_ e: Element) {
+        guard !e.style.disabled, !isBusy(e) else { return painter.stepThumbs[ObjectIdentifier(e)] = nil }
+        guard let thumb = painter.stepThumbs[ObjectIdentifier(e)], let release = thumb.state.release(reduceMotion: reducesMotion, time: clock.now), release.changes else { return }
+        thumb.cancel = clock.schedule(LoomStepSliderMotion.applyDelay) { [weak self, weak thumb] in
+            guard let self, let e = thumb?.element, !e.style.disabled, !self.isBusy(e), LoomLazyAnchor.isAttached(e, in: self.runtime) else { return }
+            self.change(e, .int(release.index))
+        }
+    }
+
+    func chooseStep(_ step: Double, in e: Element) {
+        let thumb = stepThumb(e)
+        guard let index = thumb.state.step(LoomStepSliderGeometry.index(of: step, count: e.style.stepCount) - thumb.state.current) else { return }
+        thumb.cancel?()
+        change(e, .int(index))
+    }
+
+    func followSteps(dragged: Element?, at time: Double) {
+        for (id, thumb) in painter.stepThumbs {
+            let e = thumb.element
+            _ = thumb.state.show(currentValue(e.style), count: e.style.stepCount, changed: false, at: time)
+            let rests = e !== dragged && thumb.state.heldUntil == nil && thumb.state.settle(at: time) == nil
+            if rests || e.style.disabled || isBusy(e) || !LoomLazyAnchor.isAttached(e, in: runtime) { painter.stepThumbs[id] = nil }
+        }
     }
 }
 
@@ -40,9 +78,10 @@ extension Painter {
             let r = place(frame)
             c.text(block, x: Double(r.minX), y: Double(r.minY), width: Double(r.width), align: .start, tint: ink)
         }
-        let choice = stepChoice.flatMap { $0.element === e ? $0 : nil }
-        if let until = choice?.until { again(max(0, until - time)) }
-        let position = min(choice?.position ?? CGFloat(LoomStepSliderGeometry.index(of: s.value, count: s.stepCount)), CGFloat(track.count - 1))
+        let thumb = stepThumbs[ObjectIdentifier(e)]?.state
+        if thumb?.settle(at: time) != nil { again(1.0 / 60) }
+        if let end = thumb?.heldUntil { again(max(0, end - time)) }
+        let position = thumb?.position(at: time) ?? CGFloat(LoomStepSliderGeometry.index(of: s.value, count: s.stepCount))
         let knob = track.thumbRect(at: position), line = track.lineRect, marks = track.marks
         let on = palette.ink(s.tint, "accent"), off = palette.ink(s.offTint, "secondary"), card = palette.ink(.token("card"), "card")
         c.fill(place(CGRect(x: line.minX, y: line.minY, width: knob.midX - line.minX, height: line.height)), on)
