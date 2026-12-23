@@ -69,7 +69,7 @@ extension LoomBlendingGlassRole {
         default: paintsBetweenMembers = false
         }
         self.init(isBoundary: s.glassGroup >= 0, isBlocked: isBlocked, hasGlass: glass,
-                  isInteractive: LoomGlassTouchPlan.isInteractive(e), paintsBetweenMembers: paintsBetweenMembers)
+                  isInteractive: LoomGlassPressTarget.isInteractive(e), paintsBetweenMembers: paintsBetweenMembers)
     }
 
     var blocksChildren: Bool { isBlocked || isInteractive || paintsBetweenMembers }

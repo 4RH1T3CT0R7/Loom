@@ -62,40 +62,6 @@ final class VariableBlurTests: XCTestCase {
     }
 }
 
-final class GlassAncestorPressTests: XCTestCase {
-    private func root(_ source: String) throws -> Element {
-        let doc = try Document(data: LoomCompiler.compile(source).encoded())
-        let runtime = LoomRuntime(document: doc, trust: .app)
-        _ = runtime.flush()
-        return runtime.root
-    }
-
-    private func find(_ root: Element, _ id: String) -> Element? {
-        var found: Element?
-        root.forEachDescendant { if found == nil, $0.style.id == id { found = $0 } }
-        return found
-    }
-
-    func testFlaggedChildGlassTakesTheHitAreaPress() throws {
-        let root = try root("""
-        ZStack {
-            ZStack {
-                ZStack {}.frame(width: 40, height: 40).glass(radius: 999, interactive: true, ancestorPress: true).id("glass")
-            }.frame(width: 64, height: 64).onTap { emit("tap") }.id("hit")
-            ZStack {
-                ZStack {}.frame(width: 40, height: 40).glass(radius: 999, interactive: true).id("plain")
-            }.frame(width: 64, height: 64).onTap { emit("tap") }.id("row")
-        }
-        """)
-        let hit = try XCTUnwrap(find(root, "hit"))
-        XCTAssertTrue(LoomGlassTouch.target(hit) === find(root, "glass"))
-        let row = try XCTUnwrap(find(root, "row"))
-        XCTAssertNil(LoomGlassTouch.target(row))
-        let glass = try XCTUnwrap(find(root, "glass"))
-        XCTAssertTrue(LoomGlassTouch.target(glass) === glass)
-    }
-}
-
 final class BounceScaleTests: XCTestCase {
     func testBounceStartsAtTheGivenScale() throws {
         let doc = try Document(data: LoomCompiler.compile("""

@@ -3709,7 +3709,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         let colored = e.style.pressColor != nil || e.style.hoverColor != nil || e.defaultHoverFeedback
         if colored { applyStateBackground(e, pressed: on) }
-        if LoomGlassTouch.target(e) != nil { return }
+        if LoomGlassPressTarget.glass(answering: e) != nil { return }
         if e.style.pressScale != 1 {
             if on && !Self.allowsPressScaling { return }
             if scalesHostLayerOnPress, let layer {
@@ -3736,14 +3736,12 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     private func beginGlassPress(_ e: Element, _ p: CGPoint) {
         endGlassPress(animated: false)
-        guard !e.style.disabled else { return }
-        guard let g = LoomGlassTouch.target(e) else {
-            guard let externalGlassPress else { return }
+        guard let g = LoomGlassPressTarget.glass(movedBy: e) else {
+            guard let externalGlassPress, !e.style.disabled, LoomGlassPressTarget.glass(answering: e) == nil else { return }
             let touch = LoomGlassTouch(element: e, start: p, external: externalGlassPress)
             if touch.update(p, tracking: true, animated: true) { glassPress = touch }
             return
         }
-        guard !g.style.disabled else { return }
         let touch = LoomGlassTouch(element: g, start: p)
         touch.view = self
         glassPress = touch
