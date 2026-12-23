@@ -1,6 +1,39 @@
 import Foundation
 import LoomCore
 
+struct VerticalSlider {
+    let content: CGRect
+    let top: CGFloat
+    let length: CGFloat
+
+    init(size: CGSize, padding: Insets) {
+        content = CGRect(x: padding.leading, y: padding.top, width: max(0, size.width - padding.horizontal), height: max(0, size.height - padding.vertical))
+        top = content.minY + content.width / 2
+        length = max(0, content.height - content.width)
+    }
+
+    init?(_ e: Element) {
+        guard e.kind == .slider, e.style.vertical else { return nil }
+        self.init(size: e.frame.size, padding: e.style.padding)
+    }
+
+    func knob(at fraction: CGFloat, scale: CGFloat) -> CGRect {
+        let side = content.width, device = max(1, scale)
+        return CGRect(x: LoomLinearGeometry.floor(content.minX, scale), y: ((content.minY + (1 - fraction) * length) * device).rounded() / device, width: side, height: side)
+    }
+
+    func nudged(_ fraction: Double, by points: CGFloat) -> Double? {
+        length > 0 && points != 0 ? max(0, min(1, fraction + Double(points / length))) : nil
+    }
+
+    func clicked(at y: CGFloat, step: Double?, span: Double) -> Double? {
+        guard length > 0 else { return nil }
+        var fromTop = Double((y - top) / length)
+        if let step, step > 0, span > 0 { fromTop = (fromTop * span / step).rounded() * step / span }
+        return max(0, min(1, 1 - fromTop))
+    }
+}
+
 enum SliderBar {
     struct Upright {
         let track: CGRect
@@ -13,7 +46,7 @@ enum SliderBar {
     }
 
     static func upright(_ size: CGSize, _ fraction: CGFloat, _ inset: Insets, width: CGFloat, scale: CGFloat) -> Upright {
-        let slider = LoomVerticalSlider(size: size, padding: inset), knob = slider.knobFrame(at: fraction, scale: scale)
+        let slider = VerticalSlider(size: size, padding: inset), knob = slider.knob(at: fraction, scale: scale)
         let track = CGRect(x: LoomLinearGeometry.floor(slider.content.midX - width / 2, scale), y: slider.top, width: width, height: slider.length)
         return Upright(track: track, fill: CGRect(x: track.minX, y: knob.midY, width: width, height: max(0, track.maxY - knob.midY)), knob: knob)
     }
@@ -61,12 +94,5 @@ extension Painter {
             c.shadow(knob, radius: radius, dx: 0, dy: isSmall ? 0.5 : 1, blur: isSmall ? 0.75 : 2, Ink(0, 0, 0, isSmall ? 0.5 : 0.25))
             c.fill(knob, Radii(radius), Ink(1, 1, 1))
         }
-    }
-}
-
-extension LoomVerticalSlider {
-    init?(_ e: Element) {
-        guard e.kind == .slider, e.style.vertical else { return nil }
-        self.init(size: e.frame.size, padding: e.style.padding)
     }
 }

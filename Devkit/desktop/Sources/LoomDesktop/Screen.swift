@@ -1181,8 +1181,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             }
             drag = e
             scrubbed = nil
-            if let slider = LoomVerticalSlider(e) {
-                let held = slider.length > 0 && slider.knobFrame(at: SliderBar.fraction(e), scale: painter.scale).contains(local)
+            if let slider = VerticalSlider(e) {
+                let held = slider.length > 0 && slider.knob(at: SliderBar.fraction(e), scale: painter.scale).contains(local)
                 knobGrab = held ? p : nil
                 return
             }
@@ -1607,7 +1607,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             scrub(e, "end", nil)
             change(e, .double(s.minValue + fraction(e, at: local) * (s.maxValue - s.minValue)))
             if SeekBar.isLinear(e) { scrub(e, "move", nil) }
-        } else if let slider = LoomVerticalSlider(e), knobGrab == nil, CGRect(origin: .zero, size: e.frame.size).contains(local) {
+        } else if let slider = VerticalSlider(e), knobGrab == nil, CGRect(origin: .zero, size: e.frame.size).contains(local) {
             let s = e.style, span = s.maxValue - s.minValue
             guard let f = slider.clicked(at: local.y, step: s.step, span: span) else { return step(e, to: s.minValue + fraction(e, at: local) * span) }
             change(e, .double(s.minValue + f * span))
@@ -1621,7 +1621,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     }
 
     private func nudge(_ e: Element, by points: CGFloat) {
-        guard accepts(e), let slider = LoomVerticalSlider(e) else { return }
+        guard accepts(e), let slider = VerticalSlider(e) else { return }
         let s = e.style, span = s.maxValue - s.minValue, value = currentValue(s)
         guard span > 0, let f = slider.nudged((value - s.minValue) / span, by: points) else { return }
         let next = s.minValue + f * span

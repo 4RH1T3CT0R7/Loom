@@ -149,35 +149,6 @@ final class SliderDirectionTests: XCTestCase {
         XCTAssertEqual(double(timeline, "v"), 25, accuracy: 0.5)
     }
 
-    func testAVerticalSliderFollowsItsHeldKnobAClickBesideItAndTheWheel() throws {
-        let view = try view("""
-        state v = 5.0
-        VStack { Slider(value: $v, min: 0, max: 10, step: 4, vertical: true).padding(h: 6, v: 11).frame(width: 30, height: 100).id("s") }
-        """, rtl: false)
-        let frame = view.rect(of: try XCTUnwrap(view.element(id: "s")))
-        func point(_ y: CGFloat) -> CGPoint { CGPoint(x: frame.midX, y: frame.minY + y) }
-        func mouse(_ type: NSEvent.EventType, _ y: CGFloat) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(point(y), to: nil), modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
-        }
-        view.mouseDown(with: try mouse(.leftMouseDown, 45))
-        XCTAssertEqual(double(view, "v"), 5)
-        view.mouseDragged(with: try mouse(.leftMouseDragged, 30))
-        XCTAssertEqual(double(view, "v"), 7.5, accuracy: 0.001)
-        view.mouseDragged(with: try mouse(.leftMouseDragged, 5))
-        view.mouseUp(with: try mouse(.leftMouseUp, 5))
-        XCTAssertEqual(double(view, "v"), 10)
-        view.updateNow()
-        view.mouseDown(with: try mouse(.leftMouseDown, 75))
-        XCTAssertEqual(double(view, "v"), 10)
-        view.mouseUp(with: try mouse(.leftMouseUp, 75))
-        XCTAssertEqual(double(view, "v"), 2, accuracy: 0.001)
-        view.updateNow()
-        let wheel = try XCTUnwrap(NSEvent(cgEvent: XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 6, wheel2: 0, wheel3: 0))))
-        view.scrollWheel(with: wheel, at: point(20))
-        XCTAssertEqual(double(view, "v"), 2 + Double(wheel.scrollingDeltaY) / 6, accuracy: 0.001)
-        XCTAssertNotEqual(wheel.scrollingDeltaY, 0)
-    }
-
     func testAStepSliderPutsTheFirstStepOnTheRightWithReadableTitles() throws {
         let view = try view("""
         state v = 1

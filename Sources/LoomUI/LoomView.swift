@@ -4445,20 +4445,25 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     private func nudgeVertical(_ e: Element, by points: CGFloat) {
-        guard let slider = (e.renderObject as? BarLayer)?.verticalGeometry() else { return }
+        guard points != 0, let g = (e.renderObject as? BarLayer)?.verticalGeometry(), g.length > 0 else { return }
         let span = e.style.maxValue - e.style.minValue
         guard span > 0 else { return }
         let id = ObjectIdentifier(e)
         let current = sliderPending.flatMap { $0.id == id && runtime.hasPendingChanges ? $0.fraction : nil } ?? (e.style.value - e.style.minValue) / span
-        guard let f = slider.nudged(current, by: points) else { return }
+        let f = max(0, min(1, current + Double(points / g.length)))
         sliderPending = (id, f)
         setSlider(e, e.style.minValue + f * span)
     }
 
     private func clickVertical(_ e: Element, _ local: CGPoint) {
+        guard let g = (e.renderObject as? BarLayer)?.verticalGeometry(), g.length > 0 else { return }
         let span = e.style.maxValue - e.style.minValue
-        guard let f = (e.renderObject as? BarLayer)?.verticalGeometry()?.clicked(at: local.y, step: e.style.step, span: span) else { return }
-        setSlider(e, e.style.minValue + f * span)
+        var fromTop = Double((local.y - g.top) / g.length)
+        if let step = e.style.step, step > 0, span > 0 {
+            let unit = step / span
+            fromTop = (fromTop / unit).rounded() * unit
+        }
+        setSlider(e, e.style.minValue + max(0, min(1, 1 - fromTop)) * span)
     }
 
     private func verticalSliderWheel(_ event: NSEvent, at p: CGPoint) -> Bool {

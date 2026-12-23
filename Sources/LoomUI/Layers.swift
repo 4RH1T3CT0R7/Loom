@@ -3494,8 +3494,11 @@ final class BarLayer: LoomLayer {
         if let place = layout.knob { knob.frame = place }
     }
 
-    func verticalGeometry() -> LoomVerticalSlider? {
-        verticalPadding.map { LoomVerticalSlider(size: bounds.size, padding: $0) }
+    func verticalGeometry() -> (knob: CGFloat, top: CGFloat, length: CGFloat, content: CGRect)? {
+        guard let p = verticalPadding else { return nil }
+        let content = CGRect(x: p.leading, y: p.top, width: max(0, bounds.width - p.horizontal), height: max(0, bounds.height - p.vertical))
+        let d = content.width
+        return (d, content.minY + d / 2, max(0, content.height - d), content)
     }
 
     private func pixelRound(_ v: CGFloat) -> CGFloat {
