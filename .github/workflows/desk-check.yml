@@ -1,0 +1,45 @@
+name: desk-bugs
+on:
+  push:
+    branches: [desk-bugs]
+permissions:
+  contents: read
+jobs:
+  desk:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+        rev: [98fc4c9857e278edc8ae4c42510cac38d69add07, 9cf0fbf6466e4d2f928f99ab0d92ecee3b86238c]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.rev }}
+      - uses: ./.github/actions/setup-ffmpeg
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        if: runner.os == 'Linux'
+        with:
+          swift-version: '6.2.3'
+      - uses: compnerd/gha-setup-swift@main
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - shell: bash
+        working-directory: Devkit/desktop
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then n=loom_gpui.dll; else n=libloom_gpui.so; fi
+          lib=$(cd ../gpui && cargo rustc --release --locked --lib --crate-type cdylib --features capture --message-format=json-render-diagnostics | python3 ../desktop/package-library.py $n)
+          if [ "$RUNNER_OS" = Windows ]; then lib=$(cygpath -m "$lib"); cp "$lib/loom_gpui.dll.lib" "$lib/loom_gpui.lib"; export PATH="$(cygpath -u "$lib"):$PATH"; else export LD_LIBRARY_PATH="$lib"; fi
+          export LOOM_HOST_LIBRARY="$lib"
+          swift build --build-tests
+          x=; [ "$RUNNER_OS" = Linux ] && x='xvfb-run -a'
+          $x swift test --skip-build --filter LoomDesktopTests > t.log 2>&1 && r=0 || r=$?
+          grep -E "error:|Executed [0-9]+ tests|Fatal|crash" t.log | sort | uniq -c | sort -rn | head -60; tail -5 t.log; exit $r
