@@ -9,6 +9,10 @@ void loom_specks(LoomSpecks specks) {
 }
 void loom_shadow(float x, float y, float w, float h, float tl, float tr, float br, float bl, float dx, float dy, float blur, float spread, bool inset, uint32_t color) { }
 void loom_cursor(uint32_t kind) { }
+void loom_smooth_corners(bool on) { }
+bool loom_group_begin(float x, float y, float w, float h, bool clears) { return false; }
+void loom_group_next(void) { }
+void loom_group_end(uint32_t kind, float opacity) { }
 void loom_blend(uint32_t mode, bool linear) { }
 bool loom_glass_supported(void) { return 0; }
 bool loom_glass(LoomGlassProgram program) { return 0; }
@@ -20,6 +24,7 @@ uint32_t loom_image_open(const char *_Nonnull path) { return 0; }
 uint32_t loom_image_state(uint32_t id) { return 0; }
 uint32_t loom_image_width(uint32_t id) { return 0; }
 uint32_t loom_image_height(uint32_t id) { return 0; }
+uint32_t loom_image_frame_count(uint32_t id) { return 0; }
 double loom_image_frame_start(uint32_t id, uint32_t index) { return 0; }
 double loom_image_duration(uint32_t id) { return 0; }
 bool loom_image_read(uint32_t id, LoomMaskBuffer bgra) { return 0; }
@@ -40,6 +45,8 @@ bool loom_shade_end(float dx, float dy, float sigma, uint32_t color) { return 0;
 bool loom_turn_begin(void) { return 0; }
 void loom_turn_clip(float x, float y, float w, float h, float tl, float tr, float br, float bl) { }
 bool loom_turn_end(float a, float b, float c, float d, float tx, float ty, float opacity) { return 0; }
+void loom_reveal_begin(void) { }
+bool loom_reveal_end(float w, float h, float radius, bool inverted, float a, float b, float c, float d, float x, float y) { return 0; }
 void loom_bend_begin(void) { }
 bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas) { return 0; }
 void loom_effect_begin(float x, float y, float w, float h, float reach) { }
