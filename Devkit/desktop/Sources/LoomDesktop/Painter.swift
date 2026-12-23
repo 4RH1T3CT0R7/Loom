@@ -46,6 +46,7 @@ final class Painter {
     private var stands: [String: Stand] = [:]
     var voiceBlobs: UInt64 = 0
     var reducesMotion = false
+    var followsPointer = false
     var changingNodes: [Bool] = []
     var nativeControls: Set<NodeKind> = []
     private var turn = 0
@@ -72,7 +73,8 @@ final class Painter {
         wake = nil
         presses.removeSettled(at: time)
         fades.update(pressed: pressLook, at: time)
-        animations.begin(at: time, size: size)
+        animations.begin(at: time, size: size, tracking: followsPointer)
+        followsPointer = false
         tilts.begin(at: time, reducesMotion: reducesMotion)
         animations.reordered = reorder.flatMap { $0.isLifted ? $0.container : nil }
         turn &+= 1

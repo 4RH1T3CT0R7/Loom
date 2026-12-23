@@ -799,6 +799,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         }
         painter.pressed = nil
         painter.presses.end(at: clock.now)
+        painter.followsPointer = true
         runtime.perform(action: action, on: e, arguments: values)
     }
 
@@ -807,6 +808,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         defer { gesture = nil }
         guard var g = gesture, let e = g.element, let action = e.style.onDrag, g.active || (e.style.dragThreshold == 0 && g.moved(to: p, by: 0)) else { return false }
         if g.last != p { g.sample(p, at: clock.now) }
+        painter.followsPointer = false
         runtime.perform(action: action, on: e, arguments: g.arguments(e, to: p, ended: true, time: clock.now, modifiers: Self.modifiers(modifiers)))
         return true
     }
@@ -1659,6 +1661,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         defer { if over { (pinched, pinchedChild) = (nil, nil) } }
         if let child = pinchedChild { return child.pinch(child.local(p), by: magnification, phase) }
         guard let e = pinched, let action = e.style.onMagnify, let local = window(e).inverse?.apply(p) else { return }
+        painter.followsPointer = true
         runtime.perform(action: action, on: e, arguments: [.double(magnification), .bool(over), .double(logicalX(local.x, in: e)), .double(Double(local.y)), .bool(phase == .cancelled)])
         loom_host_redraw()
     }
