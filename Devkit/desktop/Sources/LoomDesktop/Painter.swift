@@ -3,6 +3,35 @@ import Foundation
 import LoomCore
 import LoomGeometry
 
+struct ShownChildren: Sequence, IteratorProtocol {
+    private let painter: Painter
+    private let parent: Element
+    private let children: [Element]
+    private let isSorted: Bool
+    private let chooses: Bool
+    private let step: Int
+    private var index: Int
+
+    init(painter: Painter, parent: Element, children: [Element], isSorted: Bool, backwards: Bool) {
+        self.painter = painter
+        self.parent = parent
+        self.children = children
+        self.isSorted = isSorted
+        chooses = !isSorted && (parent.kind == .fits || parent.kind.isTransparent && parent.layoutParentKind == .fits)
+        step = backwards ? -1 : 1
+        index = backwards ? children.count - 1 : 0
+    }
+
+    mutating func next() -> (element: Element, look: Look)? {
+        while children.indices.contains(index) {
+            let child = children[index], look = painter.look(child)
+            index += step
+            if isSorted || !look.skipped && (!chooses || parent.hostsChosenAlternative(child)) { return (child, look) }
+        }
+        return nil
+    }
+}
+
 final class Painter {
     let type: Typesetter
     let images: Images
@@ -28,6 +57,7 @@ final class Painter {
     var focusRing: (() -> KeyboardFocus.Ring?)?
     var pressed: Element?
     var scrub: (element: Element, fraction: Double)?
+    var media = 0.0
     var presses = PressScales()
     var field: Field?
     var selection: TextSelection?
@@ -83,6 +113,7 @@ final class Painter {
     private var isGuarded = false
     let clock: Clock
     let document: Document
+    private let stacks: Bool
 
     init(type: Typesetter, images: Images, clock: Clock = Clock(), document: Document) {
         self.document = document
@@ -96,6 +127,7 @@ final class Painter {
         animations = Animations(document)
         tilts = PointerTilts(document)
         cubes = Cubes(document)
+        stacks = document.nodes.contains { $0.props.contains { $0.key == .zIndex } }
     }
 
     func again(_ seconds: Double) { wake = min(wake ?? seconds, seconds) }
@@ -141,26 +173,14 @@ final class Painter {
         let made = Look(e, palette, type.generation)
         if kept == nil || kept is Look { e.renderObject = made }
         made.checkmark = (kept as? Look)?.checkmark
+        if SeekBar.isLinear(e) { made.linear = (kept as? Look)?.linear }
         if changingNodes.indices.contains(Int(e.node)), changingNodes[Int(e.node)] { made.changes = (kept as? Look)?.changes ?? ShownContent(e) }
         return made
     }
 
-    func forEachShown(_ e: Element, backwards: Bool = false, _ body: (Element, Look) -> Bool) {
-        let children = e.children
-        guard !e.isPager, !children.contains(where: raises) else {
-            let sorted = ordered(e)
-            for i in sorted.indices {
-                let c = sorted[backwards ? sorted.count - 1 - i : i]
-                if !body(c, look(c)) { return }
-            }
-            return
-        }
-        let chooses = e.kind == .fits || e.kind.isTransparent && e.layoutParentKind == .fits
-        for i in children.indices {
-            let c = children[backwards ? children.count - 1 - i : i], look = look(c)
-            if look.skipped || chooses && !e.hostsChosenAlternative(c) { continue }
-            if !body(c, look) { return }
-        }
+    func shownChildren(_ e: Element, backwards: Bool = false) -> ShownChildren {
+        let isSorted = e.isPager || stacks && e.raisesChildren
+        return ShownChildren(painter: self, parent: e, children: isSorted ? ordered(e) : e.children, isSorted: isSorted, backwards: backwards)
     }
 
     static func pose(_ e: Element) -> Affine { Cubes.Face(e)?.pose(e.frame) ?? Turn(e).pose(e.frame) }
@@ -184,8 +204,6 @@ final class Painter {
         return offset == 0 ? Self.pose(e) : Affine.translation(Double(offset), 0).then(Self.pose(e))
     }
 
-    private func raises(_ e: Element) -> Bool { e.style.zIndex != 0 || e.kind.isTransparent && e.children.contains(where: raises) }
-
     private func gather(_ e: Element, into siblings: inout [Element]) {
         let lifted = reorder.flatMap { $0.isLifted ? $0.loop : nil }
         for c in e.children where !look(c).skipped && e.hostsChosenAlternative(c) {
@@ -208,14 +226,11 @@ final class Painter {
             if e === reorder.container { gap(reorder, canvas) }
             if e === reorder.loop { return drawRows(reorder, canvas, visible) }
         }
-        forEachShown(e) { child, look in
-            draw(child, look, canvas, visible)
-            return true
-        }
+        for (child, look) in shownChildren(e) { draw(child, look, canvas, visible) }
     }
 
     private func drawRows(_ reorder: Reorder, _ canvas: Canvas, _ visible: Area) {
-        forEachShown(reorder.loop) { row, look in
+        for (row, look) in shownChildren(reorder.loop) {
             if row === reorder.row {
                 liftedCanvas = canvas.unturned
             } else {
@@ -224,7 +239,6 @@ final class Painter {
                 slid.t = canvas.t.moved(Double(shift.x), Double(shift.y))
                 draw(row, look, slid, visible)
             }
-            return true
         }
     }
 
@@ -273,7 +287,7 @@ final class Painter {
         let resting = c.place
         if !swells.isEmpty, let press = pressState(e) { c.t = Self.swell(press.scale, frame.size).then(c.t) }
         let bounds = CGRect(origin: .zero, size: frame.size)
-        let area = c.t.area(bounds), leaf = e.children.isEmpty
+        let area = c.t.area(bounds), leaf = !e.hasChildren
         let blur = shown?.blur ?? look.blur
         if (look.clips || leaf) && !area.touches(visible, within: 60 + 3 * blur * c.t.magnitude) { return }
         let wasGuarded = isGuarded
@@ -321,7 +335,7 @@ final class Painter {
     }
 
     private func paint(_ e: Element, _ look: Look, _ shown: Shown?, _ c: Canvas, _ bounds: CGRect, _ radii: Radii, resting: Affine, _ visible: Area) {
-        let area = c.t.area(bounds), leaf = e.children.isEmpty
+        let area = c.t.area(bounds), leaf = !e.hasChildren
         let paintBorder: (() -> Void)?
         var surface = c
         surface.blend = c.frame == nil ? look.blend : nil
@@ -439,18 +453,17 @@ final class Painter {
     private func dustHoles(_ e: Element) -> [MediaDust.Hole] {
         var holes: [MediaDust.Hole] = []
         func collect(_ parent: Element) {
-            forEachShown(parent) { child, look in
+            for (child, look) in shownChildren(parent) {
                 if child.kind.isTransparent {
                     collect(child)
                 } else {
                     let shown = animated(child)
-                    if look.oneSided, (shown?.turn ?? Turn(child)).facesAway { return true }
+                    if look.oneSided, (shown?.turn ?? Turn(child)).facesAway { continue }
                     let frame = shown?.frame ?? child.frame
                     let rect = (shown?.turn.pose(frame) ?? Self.pose(child)).bounds(CGRect(origin: .zero, size: frame.size))
                     let radius = shown?.radii.clamped(frame.size) ?? look.radii(child, frame.size)
                     holes.append(MediaDust.Hole(rect: rect, radii: radius))
                 }
-                return true
             }
         }
         collect(e)
@@ -811,6 +824,7 @@ final class Painter {
         case .divider: divider(e, c, inner, shown?.dividerInk)
         case .toggle: toggle(e, c, bounds)
         case .segments: if !drawGlassSegments(e, c) { segments(e, c) }
+        case .slider where SeekBar.isLinear(e): linear(e, look, c, bounds, visible)
         case .slider: slider(e, c, inner)
         case .stepSlider: steps(e, c)
         case .progress: progress(e, c, inner)
@@ -875,7 +889,7 @@ final class Painter {
         let placed = Typesetter.Placed(content: content, block: block, align: s.textAlign, width: Double(inner.width), origin: CGPoint(x: x, y: y))
         guard let shown = look.changes else { return draw(placed, e, c) }
         if shown.show(placed, e, type, turn: turn, reducesMotion: reducesMotion, moves: animations.moves(e), at: time) { contentSteps += 1 }
-        if let roll = shown.roll {
+        if let roll = shown.roll, s.glyphRange.isNull {
             c.backgrounds(of: placed)
             for glyph in roll.glyphs(at: time) where glyph.pose.opacity > 0 { draw(glyph, of: placed, c) }
         } else if let swap = shown.swap {
@@ -899,7 +913,15 @@ final class Painter {
         let x = left + glyph.advance / 2, y = Double(placed.origin.y) + baseline - span.face.size * Self.capHeight / 2
         var c = c.moved(0, glyph.pose.offset * (placed.block.ascent + placed.block.descent), opacity: glyph.pose.opacity)
         c.t = Affine.translation(-x, -y).then(.scale(glyph.pose.scale, glyph.pose.scale)).then(.translation(x, y)).then(c.t)
-        c.text(block, x: left, y: Double(placed.origin.y) + baseline - (block.baselines.first ?? baseline), width: glyph.advance, align: .start, tint: placed.content.tint)
+        drawText(block, c, x: left, y: Double(placed.origin.y) + baseline - (block.baselines.first ?? baseline), width: glyph.advance, align: .start, tint: placed.content.tint)
+    }
+
+    private func drawText(_ block: TextBlock, _ c: Canvas, x: Double, y: Double, width: Double, align: Align, tint: Ink?) {
+        c.text(block, x: x, y: y, width: width, align: align, tint: tint)
+        for strike in block.strikes {
+            let left = x + block.lead(strike.line, width: width, align: align)
+            c.fill(strike.rect.offsetBy(dx: left, dy: y), tint ?? strike.ink)
+        }
     }
 
     private static let capHeight = 0.7
@@ -908,7 +930,11 @@ final class Painter {
         let block = placed.block, x = placed.origin.x, y = placed.origin.y
         quotes(placed, c)
         c.backgrounds(of: placed)
-        c.text(block, x: Double(x), y: Double(y), width: placed.width, align: placed.align, tint: placed.content.tint)
+        if !e.style.glyphRange.isNull, let piece = type.piece(e.style.glyphRange, of: placed) {
+            c.textPiece(piece, of: placed)
+        } else {
+            drawText(block, c, x: Double(x), y: Double(y), width: placed.width, align: placed.align, tint: placed.content.tint)
+        }
         dust(e, c, placed.content, block, placed.origin, placed.width)
         block.forEachImageRect(placed.content.marks, origin: { line in
             CGPoint(x: block.lead(line, width: placed.width, align: placed.align), y: 0)
@@ -1018,13 +1044,7 @@ final class Painter {
 
     func changesContent(_ e: Element) -> Bool {
         func holds(_ e: Element) -> Bool {
-            if e.style.hasStateContent { return true }
-            var found = false
-            forEachShown(e) { child, _ in
-                found = !Self.takesState(child) && holds(child)
-                return !found
-            }
-            return found
+            e.style.hasStateContent || shownChildren(e).contains { !Self.takesState($0.element) && holds($0.element) }
         }
         return Self.takesState(e) && holds(e)
     }
@@ -1160,24 +1180,15 @@ final class Painter {
     }
 
     private func slider(_ e: Element, _ c: Canvas, _ rect: CGRect) {
-        if !e.style.vertical, !SeekBar.isLinear(e) { return trackSlider(e, c, rect) }
+        guard let slider = LoomVerticalSlider(e) else { return trackSlider(e, c, rect) }
         let f = scrub.flatMap { $0.element === e ? CGFloat($0.fraction) : nil } ?? Self.fraction(e)
-        let tint = palette.ink(e.style.tint, "accent"), off = palette.ink(e.style.offTint, "track")
-        if let slider = LoomVerticalSlider(e) {
-            let s = e.style, width = max(0, s.lineWidth ?? 4), ends = Radii(Double(width) / 2)
-            let knob = slider.knobFrame(at: f, scale: scale), radius = Double(slider.knob) / 2
-            let track = CGRect(x: slider.content.midX - width / 2, y: slider.top, width: width, height: slider.length)
-            c.fill(track, ends, palette.ink(s.background, "track"))
-            c.fill(CGRect(x: track.minX, y: knob.midY, width: width, height: max(0, track.maxY - knob.midY)), ends, tint)
-            c.shadow(knob, radius: radius, dx: 0, dy: 2, blur: 5, Ink(0, 0, 0, 0.3))
-            c.fill(knob, Radii(radius), palette.ink(s.foreground, "card"), border: 2, borderInk: palette.ink(f == 0 ? s.offTint ?? s.borderColor : s.borderColor, "accent"))
-            return
-        }
-        let y = rect.midY, knob = CGRect(x: rect.minX + (rect.width - 16) * f, y: y - 8, width: 16, height: 16)
-        c.fill(CGRect(x: rect.minX, y: y - 2, width: rect.width, height: 4), Radii(2), off)
-        c.fill(CGRect(x: rect.minX, y: y - 2, width: knob.midX - rect.minX, height: 4), Radii(2), tint)
-        c.shadow(knob, radius: 8, dx: 0, dy: 1, blur: 2, Ink(0, 0, 0, 0.25))
-        c.fill(knob, Radii(8), Ink(1, 1, 1))
+        let s = e.style, width = max(0, s.lineWidth ?? 4), ends = Radii(Double(width) / 2)
+        let knob = slider.knobFrame(at: f, scale: scale), radius = Double(slider.knob) / 2
+        let track = CGRect(x: slider.content.midX - width / 2, y: slider.top, width: width, height: slider.length)
+        c.fill(track, ends, palette.ink(s.background, "track"))
+        c.fill(CGRect(x: track.minX, y: knob.midY, width: width, height: max(0, track.maxY - knob.midY)), ends, palette.ink(s.tint, "accent"))
+        c.shadow(knob, radius: radius, dx: 0, dy: 2, blur: 5, Ink(0, 0, 0, 0.3))
+        c.fill(knob, Radii(radius), palette.ink(s.foreground, "card"), border: 2, borderInk: palette.ink(f == 0 ? s.offTint ?? s.borderColor : s.borderColor, "accent"))
     }
 
     private func trackSlider(_ e: Element, _ canvas: Canvas, _ rect: CGRect) {
