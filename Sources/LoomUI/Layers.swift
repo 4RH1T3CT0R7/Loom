@@ -3980,7 +3980,7 @@ final class ScrollLayer: LoomLayer {
 
     private(set) var navigation: Navigation?
 
-    func installNavigation(_ animation: CAAnimation, bottom: Bool, target: CGFloat, key: String? = nil) {
+    func installNavigation(_ animation: CABasicAnimation, bottom: Bool, target: CGFloat, key: String? = nil) {
         residualSerial &+= 1
         let key = key ?? ScrollLayer.residualPrefix + String(residualSerial)
         if animation.beginTime == 0 { animation.beginTime = localTime }

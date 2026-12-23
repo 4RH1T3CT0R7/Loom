@@ -2,9 +2,9 @@ import Foundation
 import LoomCore
 
 extension LoomView {
-    public static let scrollTiming = LoomRevealMotion.far
+    public static let scrollTiming = LoomTiming.bezier(0.5, 1.0 + 0.4 / 3.0, 1, 1)
 
-    public func scroll(_ e: Element, toOffset y: CGFloat, animated: Bool, duration: Double = LoomRevealMotion.duration, timing explicitTiming: LoomTiming? = nil, completion: ((Bool) -> Void)? = nil) {
+    public func scroll(_ e: Element, toOffset y: CGFloat, animated: Bool, duration: Double = 0.35, timing explicitTiming: LoomTiming? = nil, completion: ((Bool) -> Void)? = nil) {
         let maxY = LoomScrollNavigationPlan.maxOffset(contentHeight: e.contentSize.height, viewportHeight: e.frame.height)
         let target = LoomScrollNavigationPlan.clampedTarget(y, maxOffset: maxY)
         if LoomScrollNavigationPlan.shouldIgnoreUnanimatedOverscroll(animated: animated, overscrollY: e.overscrollY, currentOffset: e.scrollOffset.y, target: target, maxOffset: maxY) {

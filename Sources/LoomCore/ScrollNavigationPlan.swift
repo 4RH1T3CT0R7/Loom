@@ -1,7 +1,7 @@
 import Foundation
 
 public struct LoomScrollNavigationPlan: Equatable, Sendable {
-    static let settle: Double = 9.23
+    public static let settle: Double = 9.23
     public static let settleTolerance: CGFloat = 0.5
     public static let trailPadding: Double = 0.05
 

@@ -366,6 +366,29 @@ package enum LoomCubeTurn {
 }
 
 public extension LoomRevealMotion {
+    static func spring(_ keyPath: String) -> CASpringAnimation {
+        let a = CASpringAnimation(keyPath: keyPath)
+        a.mass = LoomSlideMotion.mass
+        a.stiffness = LoomSlideMotion.stiffness
+        a.damping = LoomSlideMotion.damping
+        a.initialVelocity = 0
+        a.duration = LoomSlideMotion.springDuration
+        a.timingFunction = CAMediaTimingFunction(name: .linear)
+        return a
+    }
+
+    static func position(near: Bool) -> CABasicAnimation {
+        guard near else {
+            let a = CABasicAnimation(keyPath: "position")
+            a.duration = duration
+            a.timingFunction = far.function
+            return a
+        }
+        let a = spring("position")
+        a.speed = Float(a.duration / duration)
+        return a
+    }
+
     static func flash(frame: CGRect, color: CGColor?, delay: Double, in host: CALayer) -> CALayer {
         let flash = CALayer()
         flash.actions = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull(), "backgroundColor": NSNull()]
@@ -375,7 +398,9 @@ public extension LoomRevealMotion {
         flash.zPosition = 999
         flash.name = flashName
         host.addSublayer(flash)
-        let a = flashCurve.animation(keyPath: "opacity", from: 0, to: flashOpacity)
+        let a = spring("opacity")
+        a.fromValue = 0
+        a.toValue = flashOpacity
         a.autoreverses = true
         a.isRemovedOnCompletion = true
         a.fillMode = .forwards
@@ -389,7 +414,9 @@ public extension LoomRevealMotion {
     }
 
     static func pulse(_ layer: CALayer, since: TimeInterval) {
-        let a = flashCurve.animation(keyPath: "opacity", from: layer.presentation()?.opacity ?? layer.opacity, to: flashOpacity)
+        let a = spring("opacity")
+        a.fromValue = layer.presentation()?.opacity ?? layer.opacity
+        a.toValue = flashOpacity
         a.autoreverses = true
         a.beginTime = layer.convertTime(since, from: nil)
         layer.add(a, forKey: flashName)

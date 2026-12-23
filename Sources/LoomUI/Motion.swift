@@ -569,8 +569,10 @@ extension Renderer {
         if s.content.animation(forKey: LoomRevealMotion.key) != nil, let p = s.content.presentation() { start = p.position.x - shift }
         let from = -start
         s.cancelReveal()
-        let a = LoomSlideMotion.curve(over: LoomSlideMotion.duration(ofPages: pager != nil))
-            .animation(keyPath: "position.x", from: start, to: s.content.position.x)
+        let a = LoomRevealMotion.spring("position.x")
+        a.speed = Float(a.duration / LoomSlideMotion.duration(ofPages: pager != nil))
+        a.fromValue = start
+        a.toValue = s.content.position.x
         a.isRemovedOnCompletion = true
         a.delegate = LoomAnimationCompletion { [weak s, weak pager, weak self] finished in
             guard let s, s.revealFrom != nil, s.content.animation(forKey: LoomRevealMotion.key) == nil else { return }
@@ -588,7 +590,12 @@ extension Renderer {
         var p = e.parent
         while let x = p {
             if x.kind == .hscroll, let s = x.renderObject as? ScrollLayer, let shift = revealShifts[ObjectIdentifier(s)] {
-                l.add(LoomSlideMotion.curve(over: LoomRevealMotion.duration).animation(keyPath: "position.x", from: shift, to: 0, additive: true), forKey: "loom.matched.reveal")
+                let a = LoomRevealMotion.spring("position.x")
+                a.speed = Float(a.duration / LoomRevealMotion.duration)
+                a.fromValue = shift
+                a.toValue = 0
+                a.isAdditive = true
+                l.add(a, forKey: "loom.matched.reveal")
                 return
             }
             p = x.parent

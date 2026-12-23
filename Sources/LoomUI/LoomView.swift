@@ -6033,7 +6033,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     @discardableResult
-    public func scroll(id: String, toOffset y: CGFloat, animated: Bool, duration: Double = LoomRevealMotion.duration, timing: LoomTiming? = nil, completion: ((Bool) -> Void)? = nil) -> Bool {
+    public func scroll(id: String, toOffset y: CGFloat, animated: Bool, duration: Double = 0.35, timing: LoomTiming? = nil, completion: ((Bool) -> Void)? = nil) -> Bool {
         guard let scroll = scrollElement(id: id) else { return false }
         self.scroll(scroll, toOffset: y, animated: animated, duration: duration, timing: timing, completion: completion)
         return true

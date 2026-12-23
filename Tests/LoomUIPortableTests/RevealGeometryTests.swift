@@ -14,4 +14,12 @@ final class RevealGeometryTests: XCTestCase {
         XCTAssertEqual(geometry.centeredOffset(rowY: 950, rowHeight: 30), 800)
         XCTAssertEqual(geometry.centeredOffset(rowY: 300, rowHeight: 300), 300)
     }
+
+    func testFarRevealCurveOvershootsAndClampsEndpoints() {
+        XCTAssertEqual(LoomRevealCurveMath.far.progress(-0.2), 0)
+        XCTAssertEqual(LoomRevealCurveMath.far.progress(0), 0)
+        XCTAssertGreaterThan(LoomRevealCurveMath.far.progress(0.5), 0.7)
+        XCTAssertEqual(LoomRevealCurveMath.far.progress(1), 1)
+        XCTAssertEqual(LoomRevealCurveMath.far.progress(1.5), 1)
+    }
 }
