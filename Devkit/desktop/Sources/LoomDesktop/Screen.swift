@@ -390,13 +390,20 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     static func interactive(_ e: Element) -> Bool {
         let s = e.style
+        return responds(e, s.onTap != nil || s.onLongPress != nil || s.onDoubleTap != nil || s.onPress != nil)
+    }
+
+    private static func tappable(_ e: Element) -> Bool { responds(e, e.style.onTap != nil || e.style.onLongPress != nil) }
+
+    private static func responds(_ e: Element, _ handles: Bool) -> Bool {
+        let s = e.style
         if Field.takes(e) { return Field.opens(e) }
         if e.kind == .colorPicker || e.kind == .timePicker { return true }
         if s.disabled && s.onTap == nil { return false }
         switch e.kind {
         case .toggle, .slider: return s.binding != nil || s.onTap != nil || s.onChange != nil
         case .stepSlider, .segments, .button, .chart, .chartPreview, .chartLegend, .pieChart: return !s.disabled
-        default: return s.onTap != nil || s.onLongPress != nil || s.onDoubleTap != nil || s.onPress != nil
+        default: return handles
         }
     }
 
@@ -815,7 +822,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func yields(_ e: Element, at p: CGPoint) -> Bool {
         guard e.style.yieldsToControls else { return false }
-        let found = hit(p) { $0 === e || $0.kind.isScroll || $0.kind == .list || $0.kind == .hlist || Field.takes($0) || Self.interactive($0) }
+        let found = hit(p) { $0 === e || $0.kind.isScroll || $0.kind == .list || $0.kind == .hlist || Field.takes($0) || Self.tappable($0) || $0.style.onPress != nil && !$0.style.disabled }
         return found.map { !painter.below(e, $0.element) } ?? false
     }
 
@@ -1400,7 +1407,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if painter.menu != nil { return nil }
         if let child = child(p) { return child.holdDelay(child.local(p)) }
         if !onLink(p), let e = hit(p, Self.interactive)?.element, e.style.onLongPress != nil, !e.style.disabled { return e.style.longPressDelay ?? 0.35 }
-        return hit(p, { $0.style.onMenu != nil || Field.takes($0) && !KeyEntry.holds($0) && !$0.style.disabled })?.element.style.onMenu == nil ? nil : 0.5
+        guard let e = hit(p, { $0.style.onMenu != nil || Field.takes($0) && !KeyEntry.holds($0) && !$0.style.disabled })?.element, e.style.onMenu != nil, !yields(e, at: p) else { return nil }
+        return 0.5
     }
 
     func hold(_ p: CGPoint) {
@@ -1429,6 +1437,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             (e, local) = (owner, window(owner).inverse?.apply(p) ?? .zero)
         }
         guard let action = e.style.onMenu else { return editMenu(e, p) }
+        if yields(e, at: p) { return }
         showMenu(e, action, local, p)
     }
 

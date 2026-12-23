@@ -81,6 +81,28 @@ final class DragTests: XCTestCase {
         XCTAssertEqual(drag(screen, CGPoint(x: 100, y: 100), end), ["drag false", "drag true"])
     }
 
+    func testAControlAboveTakesTheRightClickFromAViewThatYields() throws {
+        let screen = try open("""
+        ZStack {
+            Rect().frame(width: 200, height: 200).onMenu { emit("menu") }.yieldsToControls()
+            HStack(spacing: 0) {
+                Rect().frame(width: 40, height: 40).onDoubleTap { emit("double") }
+                Rect().frame(width: 40, height: 40).onTap { emit("tap") }
+                Rect().frame(width: 40, height: 40).onPress { emit("press") }
+                Rect().frame(width: 40, height: 40).onPress { emit("press") }.disabled(true)
+            }
+        }
+        """)
+        for (x, delay, expected) in [(40, 0.5, ["menu"]), (80, nil, []), (120, nil, []), (160, 0.5, ["menu"])] as [(CGFloat, Double?, [String])] {
+            let point = CGPoint(x: x, y: 100)
+            events = []
+            screen.down(point, button: 1, clicks: 1, modifiers: 0)
+            screen.up(point, button: 1, clicks: 1, modifiers: 0)
+            XCTAssertEqual(events, expected)
+            XCTAssertEqual(screen.holdDelay(point), delay)
+        }
+    }
+
     func testSegmentsInsideADragViewStillSwitch() throws {
         let screen = try open("""
         state tab = 0
