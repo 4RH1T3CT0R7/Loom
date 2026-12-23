@@ -142,7 +142,7 @@ final class FileDialogTests: XCTestCase {
     }
 }
 
-private final class ShellWindow: WindowsParentWindow {
+final class ShellWindow: WindowsParentWindow {
     let windowHandle = UInt64(UInt(bitPattern: GetShellWindow()))
     func observeClose(_ handler: @escaping () -> Void) -> PlatformObservation { PlatformBlockObservation {} }
 }

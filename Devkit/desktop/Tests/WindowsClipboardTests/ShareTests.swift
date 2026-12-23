@@ -1,0 +1,89 @@
+#if os(Windows) && LOOM_PLATFORM_SERVICES
+import Foundation
+import PlatformServices
+import PlatformWindows
+import WinSDK
+import XCTest
+@testable import WindowsClipboard
+
+final class ShareTests: XCTestCase {
+    func testThePlatformSharesThroughWindows() {
+        XCTAssertTrue(WindowsPlatform(FakeOwner()).sharing is WindowsSharing)
+    }
+
+    func testItemsBecomeOneTitleTextLinkAndFiles() throws {
+        let link = try XCTUnwrap(URL(string: "https://telegram.org/blog"))
+        let other = try XCTUnwrap(URL(string: "mailto:a@example.org"))
+        let shared = SharedContent([.text("\n \nFirst\r\nsecond"), .uri(other), .uri(link), .uri(link)])
+        XCTAssertEqual(shared.title, "First")
+        XCTAssertEqual(shared.link, "https://telegram.org/blog")
+        XCTAssertEqual(shared.text, ["\n \nFirst\r\nsecond", "mailto:a@example.org", "https://telegram.org/blog"])
+        XCTAssertEqual(SharedContent([.uri(link)]).title, "https://telegram.org/blog")
+        let files = SharedContent([.text("caption"), .file(URL(fileURLWithPath: #"C:\folder\a #1.txt"#)), .file(link)])
+        XCTAssertEqual(files.files, [#"C:\folder\a #1.txt"#])
+        XCTAssertEqual(files.title, "a #1.txt")
+    }
+
+    func testBlankTextAndAWindowOfAnotherProgramShareNothing() {
+        let sharing = WindowsPlatform(FakeOwner()).sharing
+        var results: [Bool] = []
+        for (text, window) in [(" \n", self as AnyObject), ("text", ShellWindow())] {
+            sharing.showPicker(items: [.text(text)], relativeTo: .zero, in: window, preferredEdge: .minY) { results.append($0) }
+        }
+        XCTAssertEqual(results, [false, false])
+    }
+
+    func testTheShareWindow() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["LOOM_SHARE_SMOKE"] == "1")
+        let window = CreateWindowExW(0, Array("STATIC".utf16) + [0], Array("Loom share".utf16) + [0], DWORD(WS_OVERLAPPEDWINDOW) | DWORD(WS_VISIBLE),
+                                     100, 100, 700, 500, nil, nil, nil, nil)
+        defer { DestroyWindow(window) }
+        let front = GetWindowThreadProcessId(GetForegroundWindow(), nil)
+        AttachThreadInput(GetCurrentThreadId(), front, true)
+        SetForegroundWindow(window)
+        AttachThreadInput(GetCurrentThreadId(), front, false)
+        let sharing = WindowsPlatform(FakeOwner()).sharing
+        let link = try XCTUnwrap(URL(string: "https://telegram.org/blog"))
+        let file = URL(fileURLWithPath: #"C:\Windows\win.ini"#), missing = URL(fileURLWithPath: #"C:\loom-missing\file.txt"#)
+        let shares: [(items: [PlatformShareItem], answered: [Bool], close: (HWND) -> Void)] = [
+            ([.text("Loom share test"), .url(link)], [], { PostMessageW($0, UINT(WM_CLOSE), 0, 0) }),
+            ([.file(file)], [], { PostMessageW($0, UINT(WM_CLOSE), 0, 0) }),
+            ([.file(missing)], [false], { PostMessageW($0, UINT(WM_CLOSE), 0, 0) }),
+            ([.text("Loom share test")], [], { _ in DestroyWindow(window) }),
+        ]
+        for (items, answered, close) in shares {
+            XCTAssertTrue(Self.wait { GetForegroundWindow() == window }, "the test window is not in front")
+            var results: [Bool] = []
+            sharing.showPicker(items: items, relativeTo: .zero, in: self, preferredEdge: .minY) {
+                XCTAssertTrue(Thread.isMainThread)
+                results.append($0)
+            }
+            var opened: HWND?
+            XCTAssertTrue(Self.wait {
+                opened = Self.shareWindow()
+                return opened != nil
+            }, "no share window for \(items)")
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+            XCTAssertEqual(results, answered, "\(items)")
+            opened.map(close)
+            XCTAssertTrue(Self.wait { Self.shareWindow() == nil && !results.isEmpty })
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+            XCTAssertEqual(results, [false], "\(items)")
+        }
+    }
+
+    private static func wait(_ condition: () -> Bool) -> Bool {
+        for _ in 0..<200 where !condition() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+        return condition()
+    }
+
+    private static func shareWindow() -> HWND? {
+        var name = [WCHAR](repeating: 0, count: 64), process: DWORD = 0, shell: DWORD = 0
+        let front = GetForegroundWindow()
+        GetClassNameW(front, &name, 64)
+        GetWindowThreadProcessId(front, &process)
+        GetWindowThreadProcessId(GetShellWindow(), &shell)
+        return process == shell && String(decodingCString: name, as: UTF16.self) == "ApplicationFrameWindow" ? front : nil
+    }
+}
+#endif

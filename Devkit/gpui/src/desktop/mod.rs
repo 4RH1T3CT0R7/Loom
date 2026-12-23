@@ -53,6 +53,8 @@ mod scroll;
 #[cfg(target_os = "linux")]
 mod secrets;
 mod shader;
+#[cfg(target_os = "windows")]
+mod share;
 mod shield;
 #[cfg(target_os = "linux")]
 mod sound_player;
