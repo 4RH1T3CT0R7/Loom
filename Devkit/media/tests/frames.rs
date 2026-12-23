@@ -288,3 +288,18 @@ fn a_still_taken_while_others_read_it_stays_whole() {
     }
     loom_media_close(reference);
 }
+
+#[test]
+fn a_gif_without_its_trailer_plays_every_complete_frame() {
+    let gif = include_bytes!("../fixtures/sample.gif");
+    let whole = loom_media_open_bytes(gif.as_slice().into());
+    let cut = loom_media_open_bytes((&gif[..gif.len() - 1]).into());
+    assert_ne!(cut, 0);
+    assert_eq!(loom_media_frame_count(cut), 4);
+    assert_eq!(loom_media_duration(cut), 1.0);
+    for at in [0.0, 0.1, 0.3, 0.6] {
+        assert_eq!(frame(cut, at), frame(whole, at));
+    }
+    loom_media_close(cut);
+    loom_media_close(whole);
+}

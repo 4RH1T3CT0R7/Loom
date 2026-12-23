@@ -119,11 +119,10 @@ impl Media {
         let mut starts = Vec::new();
         let mut pixels = Vec::new();
         let mut duration = 0;
-        for frame in gif.into_frames() {
+        for frame in gif.into_frames().map_while(Result::ok) {
             if starts.len() >= MAX_FRAMES || pixels.len() + size.bytes > MAX_OUTPUT {
                 return None;
             }
-            let frame = frame.ok()?;
             let (num, den) = frame.delay().numer_denom_ms();
             starts.push(duration);
             duration += (u64::from(num) * 1000 / u64::from(den)).max(10_000);
