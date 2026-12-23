@@ -22,22 +22,19 @@ final class ShareTests: XCTestCase {
         let files = SharedContent([.text("caption"), .file(URL(fileURLWithPath: #"C:\folder\a #1.txt"#)), .file(link)])
         XCTAssertEqual(files.files, [#"C:\folder\a #1.txt"#])
         XCTAssertEqual(files.title, "a #1.txt")
+        XCTAssertEqual(SharedContent([.text(" \n")]).title, "")
     }
 
-    func testBlankTextAndAWindowOfAnotherProgramShareNothing() {
+    func testAWindowBehindOthersSharesNothing() {
         let sharing = WindowsPlatform(FakeOwner()).sharing
         var results: [Bool] = []
-        for (text, window) in [(" \n", self as AnyObject), ("text", ShellWindow())] {
-            sharing.showPicker(items: [.text(text)], relativeTo: .zero, in: window, preferredEdge: .minY) { results.append($0) }
-        }
-        XCTAssertEqual(results, [false, false])
+        sharing.showPicker(items: [.text("text")], relativeTo: .zero, in: TestWindow(), preferredEdge: .minY) { results.append($0) }
+        withExtendedLifetime(sharing) { XCTAssertEqual(results, [false]) }
     }
 
     func testTheShareWindow() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["LOOM_SHARE_SMOKE"] == "1")
-        let window = CreateWindowExW(0, Array("STATIC".utf16) + [0], Array("Loom share".utf16) + [0], DWORD(WS_OVERLAPPEDWINDOW) | DWORD(WS_VISIBLE),
-                                     100, 100, 700, 500, nil, nil, nil, nil)
-        defer { DestroyWindow(window) }
+        let parent = TestWindow(DWORD(WS_VISIBLE)), window = parent.window
         let front = GetWindowThreadProcessId(GetForegroundWindow(), nil)
         AttachThreadInput(GetCurrentThreadId(), front, true)
         SetForegroundWindow(window)
@@ -53,17 +50,19 @@ final class ShareTests: XCTestCase {
         ]
         for (items, answered, close) in shares {
             XCTAssertTrue(Self.wait { GetForegroundWindow() == window }, "the test window is not in front")
-            var results: [Bool] = []
-            sharing.showPicker(items: items, relativeTo: .zero, in: self, preferredEdge: .minY) {
+            var results: [Bool] = [], repeated: [Bool] = []
+            sharing.showPicker(items: items, relativeTo: .zero, in: parent, preferredEdge: .minY) {
                 XCTAssertTrue(Thread.isMainThread)
                 results.append($0)
             }
+            sharing.showPicker(items: [.text("repeated")], relativeTo: .zero, in: parent, preferredEdge: .minY) { repeated.append($0) }
+            XCTAssertEqual(repeated, [false])
             var opened: HWND?
             XCTAssertTrue(Self.wait {
                 opened = Self.shareWindow()
                 return opened != nil
             }, "no share window for \(items)")
-            RunLoop.main.run(until: Date(timeIntervalSinceNow: 2))
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 3))
             XCTAssertEqual(results, answered, "\(items)")
             opened.map(close)
             XCTAssertTrue(Self.wait { Self.shareWindow() == nil && !results.isEmpty })
@@ -85,5 +84,20 @@ final class ShareTests: XCTestCase {
         GetWindowThreadProcessId(GetShellWindow(), &shell)
         return process == shell && String(decodingCString: name, as: UTF16.self) == "ApplicationFrameWindow" ? front : nil
     }
+}
+
+private final class TestWindow: WindowsParentWindow {
+    let window: HWND?
+
+    init(_ style: DWORD = 0) {
+        window = CreateWindowExW(0, Array("STATIC".utf16) + [0], Array("Loom share".utf16) + [0], DWORD(WS_OVERLAPPEDWINDOW) | style,
+                                 100, 100, 700, 500, nil, nil, nil, nil)
+    }
+
+    deinit { DestroyWindow(window) }
+
+    var windowHandle: UInt64 { UInt64(UInt(bitPattern: window)) }
+
+    func observeClose(_ handler: @escaping () -> Void) -> PlatformObservation { PlatformBlockObservation {} }
 }
 #endif
