@@ -26,4 +26,12 @@ final class ImageShotTests: XCTestCase {
             XCTAssertEqual(try shot(image), try shot("ZStack { \(image) }.frame(width: \(side), height: \(side / 2)).clip()"), mode)
         }
     }
+
+    func testAnSVGIconStretchesToItsFrame() throws {
+        func drawn(_ name: String, _ mode: String) throws -> Data {
+            try shot("Image(\"\(name)\").contentMode(\"\(mode)\").frame(width: 40, height: 20)")
+        }
+        XCTAssertNotEqual(try drawn("red", "stretch"), try drawn("red", "fit"))
+        XCTAssertEqual(try drawn("red", "stretch"), try drawn("loose", "stretch"))
+    }
 }

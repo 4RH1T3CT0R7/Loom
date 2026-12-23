@@ -746,7 +746,12 @@ final class Painter {
         case let .vector(vector, icon)?:
             func body(_ c: Canvas) {
                 var c = c
-                var placed = Self.placed(images.size(name) ?? vector.size, in: rect, mode: mode)
+                let size = images.size(name) ?? vector.size
+                var placed = Self.placed(size, in: rect, mode: mode)
+                if mode == "stretch", size.width > 0, size.height > 0 {
+                    c.t = Affine.scale(Double(rect.width / size.width), Double(rect.height / size.height)).then(.translation(Double(rect.minX), Double(rect.minY))).then(c.t)
+                    placed = CGRect(origin: .zero, size: size)
+                }
                 if let base = icon.base {
                     let k = placed.width / CGFloat(base.side), plate = placed.insetBy(dx: k * CGFloat(base.inset), dy: k * CGFloat(base.inset))
                     let radius = base.shape == "circle" ? Double(plate.width) / 2 : base.shape == "round" ? Double(k) * 5 : 0
