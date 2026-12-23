@@ -440,6 +440,8 @@ void loom_portal_start_session(uint32_t id, const char *_Nonnull session, const 
 void loom_portal_inhibit(uint32_t id, const char *_Nonnull token, const char *_Nonnull reason);
 void loom_portal_access_camera(uint32_t id, const char *_Nonnull token);
 void loom_portal_appearance(uint32_t id, void (*_Nonnull appeared)(uint32_t id, bool found, LoomPortalAppearance appearance));
+void loom_portal_network(uint32_t id, void (*_Nonnull status)(uint32_t id, bool known, bool available, bool metered, uint32_t connectivity));
+bool loom_portal_network_observe(void (*_Nonnull changed)(void));
 void loom_portal_create_shortcuts(uint32_t id, const char *_Nonnull token, const char *_Nonnull session);
 void loom_portal_bind_shortcut(uint32_t id, const char *_Nonnull session, const char *_Nonnull shortcut, const char *_Nonnull description,
                                const char *_Nonnull trigger, const char *_Nonnull parent, const char *_Nonnull token);
@@ -520,6 +522,7 @@ void loom_host_on_drop(void (*_Nonnull path)(const char *_Nonnull path), void (*
 void loom_host_on_pinch(void (*_Nonnull change)(uint32_t kind, float x, float y, float magnification));
 void loom_host_on_glide(bool (*_Nonnull step)(float x, float y, float dx, float dy));
 void loom_host_on_lift(bool (*_Nonnull lift)(void));
+uint32_t loom_host_scroll_modifiers(void);
 void loom_host_on_scroll_cancel(void (*_Nonnull cancel)(void));
 void loom_host_on_paste(void (*_Nonnull paste)(void));
 void loom_host_paste(void);

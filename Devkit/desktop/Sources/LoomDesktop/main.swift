@@ -56,6 +56,13 @@ extension Desktop {
 do {
     let options = try Options(Array(CommandLine.arguments.dropFirst()))
     Log.verbose = options.verbose
+    #if LOOM_CAPTURE && (os(Linux) || os(Windows))
+    if let path = options.tests {
+        let report = try DesktopDocumentTests.run(path, options: options)
+        print(report.summary)
+        exit(report.failed == 0 ? 0 : 1)
+    }
+    #endif
     #if os(macOS)
     ReducedMotion.install()
     if options.followsSystem { ReducedMotion.followTransparency() }
@@ -102,6 +109,9 @@ do {
         })
         #endif
     }
+    #endif
+    #if LOOM_PLATFORM_SERVICES && (os(Linux) || os(Windows))
+    Screen.beep = { Platform.current.sounds.beep() }
     #endif
     #if os(Windows) && LOOM_PLATFORM_SERVICES
     Screen.copy = WindowsPlatform.copy
