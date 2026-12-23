@@ -1152,7 +1152,7 @@ final class Painter {
         c.fill(knob, Radii(Double(knob.height) / 2), Ink(1, 1, 1, disabled ? 0.6 : 1))
     }
 
-    private static func fraction(_ e: Element) -> CGFloat {
+    static func fraction(_ e: Element) -> CGFloat {
         let s = e.style
         let low = s.minValue, high = s.maxValue
         guard high > low else { return CGFloat(max(0, min(1, s.progress ?? s.value))) }
@@ -1163,11 +1163,14 @@ final class Painter {
         if !e.style.vertical, !SeekBar.isLinear(e) { return trackSlider(e, c, rect) }
         let f = scrub.flatMap { $0.element === e ? CGFloat($0.fraction) : nil } ?? Self.fraction(e)
         let tint = palette.ink(e.style.tint, "accent"), off = palette.ink(e.style.offTint, "track")
-        if e.style.vertical {
-            let x = rect.midX
-            c.fill(CGRect(x: x - 2, y: rect.minY, width: 4, height: rect.height), Radii(2), off)
-            c.fill(CGRect(x: x - 2, y: rect.maxY - rect.height * f, width: 4, height: rect.height * f), Radii(2), tint)
-            c.fill(CGRect(x: x - 8, y: rect.maxY - 8 - (rect.height - 16) * f - 8, width: 16, height: 16), Radii(8), Ink(1, 1, 1))
+        if let slider = LoomVerticalSlider(e) {
+            let s = e.style, width = max(0, s.lineWidth ?? 4), ends = Radii(Double(width) / 2)
+            let knob = slider.knobFrame(at: f, scale: scale), radius = Double(slider.knob) / 2
+            let track = CGRect(x: slider.content.midX - width / 2, y: slider.top, width: width, height: slider.length)
+            c.fill(track, ends, palette.ink(s.background, "track"))
+            c.fill(CGRect(x: track.minX, y: knob.midY, width: width, height: max(0, track.maxY - knob.midY)), ends, tint)
+            c.shadow(knob, radius: radius, dx: 0, dy: 2, blur: 5, Ink(0, 0, 0, 0.3))
+            c.fill(knob, Radii(radius), palette.ink(s.foreground, "card"), border: 2, borderInk: palette.ink(f == 0 ? s.offTint ?? s.borderColor : s.borderColor, "accent"))
             return
         }
         let y = rect.midY, knob = CGRect(x: rect.minX + (rect.width - 16) * f, y: y - 8, width: 16, height: 16)
@@ -1306,5 +1309,12 @@ final class Painter {
             again(age < 0.9 ? 0.9 - age : 1.0 / 60)
         }
         c.fill(knob, Radii(Double(knob.width) / 2), ink)
+    }
+}
+
+extension LoomVerticalSlider {
+    init?(_ e: Element) {
+        guard e.kind == .slider, e.style.vertical else { return nil }
+        self.init(size: e.frame.size, padding: e.style.padding)
     }
 }

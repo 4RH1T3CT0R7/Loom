@@ -878,7 +878,7 @@ final class HostTests: XCTestCase {
             return true
         }
         screen.frame(CGSize(width: 30, height: 100), scale: 1, time: 0)
-        let bottom = CGPoint(x: 15, y: 81), top = CGPoint(x: 15, y: 19)
+        let bottom = CGPoint(x: 15, y: 80), top = CGPoint(x: 15, y: 20)
         screen.down(bottom, button: 0, clicks: 1, modifiers: 0)
         screen.move(CGPoint(x: 15, y: 50), held: true)
         screen.move(top, held: true)

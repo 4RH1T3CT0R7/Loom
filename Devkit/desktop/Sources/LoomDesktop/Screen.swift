@@ -52,6 +52,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
     private var drag: Element?
     private var adjusted: TimeEntry?
     private var scrubbed: (element: Element, action: Int32)?
+    private var knobGrab: CGPoint?
     private var scrubHover: (element: Element, value: Double)?
     private var gesture: DragGesture?
     private var pressing: HeldView?
@@ -730,7 +731,7 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if held, dragGlass(p) { return loom_host_redraw() }
         if held, let e = painter.pressed, e.kind == .segments, let local = window(e).inverse?.apply(p) { painter.dragTitles(e, to: local) }
         if held, let e = drag {
-            if e.kind == .chartPreview { slideChart(e, p) } else { slide(e, p) }
+            if e.kind == .chartPreview { slideChart(e, p) } else if e.kind == .slider, e.style.vertical { dragKnob(e, to: p) } else { slide(e, p) }
         }
         if held, let e = painter.pressed, e.kind == .chartLegend, pressedChip(e, at: p) == nil { cancelLongPress() }
         if held, selecting, let field = painter.field, let e = field.element {
@@ -1149,6 +1150,11 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             }
             drag = e
             scrubbed = nil
+            if let slider = LoomVerticalSlider(e) {
+                let held = slider.length > 0 && slider.knobFrame(at: Painter.fraction(e), scale: painter.scale).contains(local)
+                knobGrab = held ? p : nil
+                return
+            }
             if SeekBar.takes(e) {
                 startScrub(e)
                 if !SeekBar.isLive(e) {
@@ -1527,9 +1533,8 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
 
     private func fraction(_ e: Element, at local: CGPoint) -> Double {
         let s = e.style, fraction: CGFloat
-        if s.vertical {
-            let travel = e.frame.height - s.padding.top - s.padding.bottom - 16
-            fraction = travel > 0 ? (e.frame.height - s.padding.bottom - 8 - local.y) / travel : 1 - local.y / max(1, e.frame.height)
+        if let slider = LoomVerticalSlider(e) {
+            fraction = slider.clicked(at: local.y, step: nil, span: 1).map { CGFloat($0) } ?? 1 - local.y / max(1, e.frame.height)
         } else if SeekBar.isLinear(e) {
             fraction = (local.x - s.padding.leading - 8) / max(1, e.frame.width - s.padding.horizontal - 16)
         } else {
@@ -1578,7 +1583,25 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             scrub(e, "end", nil)
             change(e, .double(s.minValue + fraction(e, at: local) * (s.maxValue - s.minValue)))
             if SeekBar.isLinear(e) { scrub(e, "move", nil) }
+        } else if let slider = LoomVerticalSlider(e), knobGrab == nil, CGRect(origin: .zero, size: e.frame.size).contains(local) {
+            let s = e.style, span = s.maxValue - s.minValue
+            guard let f = slider.clicked(at: local.y, step: s.step, span: span) else { return step(e, to: s.minValue + fraction(e, at: local) * span) }
+            change(e, .double(s.minValue + f * span))
         }
+    }
+
+    private func dragKnob(_ e: Element, to p: CGPoint) {
+        guard let last = knobGrab, let from = local(last, in: e), let to = local(p, in: e) else { return }
+        knobGrab = p
+        nudge(e, by: from.y - to.y)
+    }
+
+    private func nudge(_ e: Element, by points: CGFloat) {
+        guard accepts(e), let slider = LoomVerticalSlider(e) else { return }
+        let s = e.style, span = s.maxValue - s.minValue, value = currentValue(s)
+        guard span > 0, let f = slider.nudged((value - s.minValue) / span, by: points) else { return }
+        let next = s.minValue + f * span
+        if next != value { change(e, .double(next)) }
     }
 
     private func hoverScrub(_ p: CGPoint?) {
@@ -1779,6 +1802,13 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         let row = painter.swipes.open?.element
         let offset = row.map(painter.swipes.offset)
         if swipe(p, dx: dx, dy: dy, precise: precise) { return true }
+        #if !os(Android)
+        if let e = hit(p, { $0.kind == .slider && $0.style.vertical && Self.interactive($0) })?.element {
+            nudge(e, by: CGFloat(precise ? dy : dy / Self.wheelLineHeight))
+            if pointerChanged { hoverAfterScroll(p) }
+            return true
+        }
+        #endif
         if let row, offset != painter.swipes.offset(row) {
             container = nil
             input = nil
