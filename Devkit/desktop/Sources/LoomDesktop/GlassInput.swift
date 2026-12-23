@@ -6,7 +6,7 @@ extension Screen {
     func segmentFrames(of e: Element) -> [CGRect] { painter.segmentFrames(of: e) }
 
     func pressGlass(_ e: Element, _ p: CGPoint) {
-        guard painter.glass.enabled, ![.segments, .chart, .chartLegend].contains(e.kind), case let .glass(target) = LoomGlassPressTarget.answer(to: e),
+        guard painter.glass.enabled, ![.segments, .chart, .chartLegend].contains(e.kind), case let .glass(target) = LoomGlassTouchPlan.answer(to: e),
               let local = window(target).inverse?.apply(p) else { return }
         let id = ObjectIdentifier(target)
         if let held = painter.swells[id], held.element === target {

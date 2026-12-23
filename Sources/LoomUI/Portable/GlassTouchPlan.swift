@@ -1,4 +1,5 @@
 import Foundation
+import LoomCore
 
 struct LoomGlassStretch: Equatable {
     var scaleX: Double
@@ -9,7 +10,7 @@ struct LoomGlassStretch: Equatable {
     static let identity = LoomGlassStretch(scaleX: 1, scaleY: 1, tx: 0, ty: 0)
 }
 
-enum LoomGlassTouchPlan {
+extension LoomGlassTouchPlan {
     static func stretch(size: CGSize, tracking: Bool, delta: CGPoint) -> LoomGlassStretch {
         let width = max(1, Double(size.width)), height = max(1, Double(size.height))
         let aspect = width / height

@@ -2,7 +2,7 @@ import LoomCompiler
 import LoomCore
 import XCTest
 
-final class GlassPressTargetTests: XCTestCase {
+final class GlassTouchPlanTests: XCTestCase {
     private var runtime: LoomRuntime!
     private var elements: [String: Element] = [:]
 
@@ -14,11 +14,11 @@ final class GlassPressTargetTests: XCTestCase {
     }
 
     private func answering(_ id: String) throws -> String? {
-        LoomGlassPressTarget.glass(answering: try XCTUnwrap(elements[id]))?.style.id
+        LoomGlassTouchPlan.target(try XCTUnwrap(elements[id]))?.style.id
     }
 
     private func moved(_ id: String) throws -> String? {
-        guard case let .glass(glass) = LoomGlassPressTarget.answer(to: try XCTUnwrap(elements[id])) else { return nil }
+        guard case let .glass(glass) = LoomGlassTouchPlan.answer(to: try XCTUnwrap(elements[id])) else { return nil }
         return glass.style.id
     }
 

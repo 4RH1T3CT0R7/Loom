@@ -33,7 +33,7 @@ enum LoomPressFeedback {
 
     static func answer<Layer: AnyObject>(to e: Element, pressed: Bool, recolored: Bool, hasDefaultFeedback: @autoclosure () -> Bool,
                                          allowsScaling: Bool, host: @autoclosure () -> Layer?) -> LoomPressAnswer<Layer> {
-        guard LoomGlassPressTarget.glass(answering: e) == nil else { return .none }
+        guard LoomGlassTouchPlan.target(e) == nil else { return .none }
         switch scaling(of: e, pressed: pressed, allowed: allowsScaling) {
         case .none:
             break

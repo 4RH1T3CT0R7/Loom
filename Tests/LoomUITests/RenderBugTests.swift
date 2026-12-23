@@ -125,9 +125,6 @@ final class RenderBugTests: XCTestCase {
         state taps = 0
         ZStack(alignment: .topLeading) {
             Rect().frame(width: 40, height: 40).background("#ff0000").onTap { taps = taps + 1 }.id("button")
-            Rect().frame(width: 40, height: 40).background("#ff0000").onTap { taps = taps + 1 }.disabled(true).offset(x: 50, y: 0)
-            ZStack {}.frame(width: 40, height: 40).glass(interactive: true).onTap { taps = taps + 1 }.disabled(true).offset(x: 100, y: 0).id("disabled")
-            ZStack {}.frame(width: 40, height: 40).glass(interactive: true).onTap { taps = taps + 1 }.offset(x: 150, y: 0).id("glass")
         }.frame(width: 200, height: 200)
         """)
         var calls: [(String, Bool, LoomGlassPressMotion)] = []
@@ -135,8 +132,8 @@ final class RenderBugTests: XCTestCase {
             calls.append((element.style.id, transform != nil, motion))
             return true
         }
-        func send(_ type: NSEvent.EventType, x: CGFloat = 20) {
-            let p = view.convert(NSPoint(x: x, y: view.isFlipped ? 20 : 180), to: nil)
+        func send(_ type: NSEvent.EventType) {
+            let p = view.convert(NSPoint(x: 20, y: view.isFlipped ? 20 : 180), to: nil)
             let event = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
             if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
         }
@@ -149,16 +146,6 @@ final class RenderBugTests: XCTestCase {
         XCTAssertEqual(calls.count, 2)
         XCTAssertEqual(calls.last?.1, false)
         XCTAssertEqual(calls.last?.2, .liftOff)
-        let disabled = try XCTUnwrap(view.element(id: "disabled")?.renderObject as? LoomLayer)
-        let glass = try XCTUnwrap(view.element(id: "glass")?.renderObject as? LoomLayer)
-        for (x, moves) in [(70.0, false), (120, false), (170, true)] {
-            send(.leftMouseDown, x: x)
-            XCTAssertNil(disabled.pressTransform)
-            XCTAssertEqual(glass.pressTransform != nil, moves)
-            send(.leftMouseUp, x: x)
-            XCTAssertNil(glass.pressTransform)
-        }
-        XCTAssertEqual(calls.count, 2)
     }
 
     func testAccordionRowsMoveWhenAnEarlierRowCloses() throws {

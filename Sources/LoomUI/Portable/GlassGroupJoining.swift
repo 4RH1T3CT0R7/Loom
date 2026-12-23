@@ -32,7 +32,7 @@ enum LoomGlassGroupSearch {
     static let depthLimit = 64
 
     static func canShare(_ e: Element, clips: Bool) -> Bool {
-        if clips || LoomGlassPressTarget.isInteractive(e) { return false }
+        if clips || LoomGlassTouchPlan.isInteractive(e) { return false }
         if case .record = e.style.mask { return false }
         return true
     }
@@ -43,7 +43,7 @@ enum LoomGlassGroupSearch {
         while let x = parent, depth < depthLimit {
             if x.style.glassGroup > 0 { return nil }
             if x.style.glassGroup >= 0, let found = group(x) { return found }
-            if LoomGlassPressTarget.isInteractive(x) { return nil }
+            if LoomGlassTouchPlan.isInteractive(x) { return nil }
             parent = x.parent
             depth += 1
         }
