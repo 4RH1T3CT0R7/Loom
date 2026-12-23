@@ -77,6 +77,31 @@ final class ScrollActionsTests: XCTestCase {
         }
     }
 
+    func testAFarScrollOfALazyListNeverShowsItsEndBeforeItLands() throws {
+        for rows in ["for i in range(1000) key i { Rect().frame(height: i < 1 ? 60 : 30) }", "for i in range(7) key i { Rect().frame(height: i < 4 ? 40 : 5) }"] {
+            let screen = try open("ScrollView { List(spacing: 0) { \(rows) } }.id(\"list\")\non go() { scroll.to(\"list\", \"bottom\") }")
+            let list = try XCTUnwrap(find(screen, "list"))
+            XCTAssertTrue(screen.runtime.handle("go", []))
+            var offsets: [CGFloat] = []
+            for elapsed in [0, 0.02, 0.05, 0.1, 0.2, 0.36] {
+                screen.frame(size, scale: 1, time: 1 + elapsed)
+                offsets.append(list.scrollOffset.y)
+            }
+            XCTAssertEqual(offsets[0], max(0, list.maxScrollOffset - size.height), accuracy: 0.5, rows)
+            XCTAssertEqual(offsets, offsets.sorted(), rows)
+            XCTAssertEqual(offsets.last ?? 0, list.maxScrollOffset, accuracy: 0.5, rows)
+        }
+    }
+
+    func testAFarScrollKeepsTheRowItAimsAt() throws {
+        let screen = try open("""
+        ScrollView { List(spacing: 0) { for i in range(100) key i { Rect().frame(height: 30).id("row-\\(i)") } } }.id("list")
+        on go() { scroll.to("row-5", "top", true, 400) }
+        """)
+        let list = try XCTUnwrap(find(screen, "list"))
+        assertFlight(screen, "go", at: 1, from: 450, to: 550, [(0, 0), (0.1, 0.7397), (0.36, 1)]) { list.scrollOffset.y }
+    }
+
     func testHidingTargetStopsAnAnimatedScroll() throws {
         let screen = try open("""
         state gone = false

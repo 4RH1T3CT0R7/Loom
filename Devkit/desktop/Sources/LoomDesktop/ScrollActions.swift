@@ -53,13 +53,18 @@ final class ScrollActions {
             screen.endGlide()
             cancel(scroll)
             let current = position(scroll), end = clamp(scroll, destination.offset)
-            if request.animated && !screen.reducesMotion && !scroll.isPager && current != end {
-                motions[ObjectIdentifier(scroll)] = Motion(scroll: scroll, target: target, request: request,
-                                                           displacement: start(scroll, from: current, to: end, at: time) - end, to: end, start: time)
-            } else {
+            let animates = request.animated && !screen.reducesMotion && !scroll.isPager && current != end
+            var from = current, to = end
+            if !animates || scroll.kind == .scroll {
                 move(screen, scroll, end)
                 settle(request, target, scroll, screen, session, size)
+                guard animates else { continue }
+                to = position(scroll)
+                from = start(scroll, from: current, to: to, at: time)
+                move(screen, scroll, from)
+                _ = session.layout(in: size)
             }
+            motions[ObjectIdentifier(scroll)] = Motion(scroll: scroll, target: target, request: request, displacement: from - to, to: to, start: time)
         }
         var needsLayout = false
         for (id, var motion) in motions {
@@ -122,7 +127,6 @@ final class ScrollActions {
     }
 
     private func start(_ scroll: Element, from current: CGFloat, to end: CGFloat, at time: Double) -> CGFloat {
-        guard scroll.kind == .scroll else { return current }
         let plan = LoomScrollNavigationPlan.plan(oldOffset: current, presentedOffset: current, target: end, viewportHeight: scroll.frame.height,
                                                  maxOffset: scroll.maxScrollOffset, replacing: false, contentPositionY: -current,
                                                  duration: LoomRevealMotion.duration, now: time)
