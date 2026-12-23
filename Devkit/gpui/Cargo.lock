@@ -3142,6 +3142,7 @@ dependencies = [
  "unicode-bidi",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows 0.62.2",
  "windows-collections",
  "windows-future",
@@ -3155,6 +3156,7 @@ dependencies = [
 name = "loom_media"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "ffmpeg-sidecar",
  "flate2",
  "image",

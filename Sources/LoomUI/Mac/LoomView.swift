@@ -1714,7 +1714,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         super.setFrameSize(newSize)
         if newSize != previous {
             if renderer.screenWallpapers.count > 0 { LoomSizeChange.repaint(renderer.screenWallpapers.allObjects) }
-            LoomSizeChange.publish(newSize, to: runtime)
+            runtime.publishViewSize(newSize)
             let change = LoomSizeChange(keepsLayout: keepsLayoutOnResize, committed: committed, passes: renderPasses)
             if change.forcesUpdate { frameSizeUpdateRequiresForce = true }
             onFrameSizeChange?(previous, newSize)
@@ -2710,13 +2710,19 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         clipOwners[ObjectIdentifier(e)] = owners.isEmpty ? nil : owners
 
         let maskName = LoomNativeFollow.clipMaskName
-        if let layer = view.layer, layer.masksToBounds, plan.isDrawn(byCornerRadius: layer.cornerRadius) { paths = [] }
+        let plane = scenePlane(of: control)
+        if let plane {
+            let radius = plan.frameRadius
+            LoomLayerTransaction.still { (plane.cornerRadius, plane.masksToBounds) = (radius ?? 0, radius != nil) }
+        }
+        let host = plane ?? view.layer
+        if let layer = host, layer.masksToBounds, plan.isDrawn(byCornerRadius: layer.cornerRadius) { paths = [] }
         guard !paths.isEmpty else {
-            if view.layer?.mask?.name == maskName { view.layer?.mask = nil }
+            if host?.mask?.name == maskName { host?.mask = nil }
             return
         }
         view.wantsLayer = true
-        guard let layer = view.layer, layer.mask == nil || layer.mask?.name == maskName else { return }
+        guard let layer = host ?? view.layer, layer.mask == nil || layer.mask?.name == maskName else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         var parent = layer
@@ -3116,10 +3122,10 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     }
 
     static func addShake(to layer: CALayer) {
-        let a: CGFloat = 3
+        let a = CGFloat(LoomShakeMotion.distance)
         let animation = CABasicAnimation(keyPath: "position")
-        animation.duration = 0.04
-        animation.repeatCount = 4
+        animation.duration = LoomShakeMotion.step
+        animation.repeatCount = Float(LoomShakeMotion.repeats)
         animation.autoreverses = true
         animation.isRemovedOnCompletion = true
         animation.fromValue = NSValue(point: NSPoint(x: layer.position.x - a, y: layer.position.y))

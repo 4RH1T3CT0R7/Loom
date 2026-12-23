@@ -1,4 +1,4 @@
-import LoomCore
+@testable import LoomCore
 import LoomGeometry
 @testable import LoomUI
 import XCTest
@@ -51,6 +51,16 @@ final class TabGroupPillTests: XCTestCase {
             XCTAssertEqual(pill(pressed, press: stretch).frame, elastic ? lifted.offsetBy(dx: 2, dy: 1) : lifted)
             XCTAssertEqual(pill(pressed, still: true, press: stretch).frame, layout.itemFrames[1])
             XCTAssertEqual(pressed.stretch(at: CGPoint(x: layout.itemFrames[1].midX + 5, y: 18)), elastic ? CGPoint(x: 5, y: -2) : nil)
+        }
+    }
+
+    func testALensThatReachesTheEdgesFollowsTheFingerInsteadOfTheStretch() {
+        let stretch = LoomGlassStretch(scaleX: 2, scaleY: 1, tx: 12, ty: 3), lifted = layout.itemFrames[3].insetBy(dx: -10, dy: -8)
+        for (elastic, offset) in [(true, 4.0), (false, 0)] {
+            var pressed = state(elastic: elastic)
+            press(&pressed, 3, dragTo: 500)
+            let shown = pressed.pill(in: layout, nativeLens: true, reachesEdges: true, reduceMotion: false, origin: .zero, press: stretch) { (self.layout.itemFrames[$0], 30) }
+            XCTAssertEqual(shown.frame, lifted.offsetBy(dx: offset, dy: 0))
         }
     }
 

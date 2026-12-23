@@ -6,6 +6,7 @@ public protocol TextMeasurer: AnyObject {
     func imageSize(_ element: Element) -> CGSize
     func imagePlaced(_ element: Element)
     func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize?
+    func mediaSize(_ element: Element, offered: CGSize) -> CGSize?
     func firstBaseline(_ element: Element) -> CGFloat?
     func fieldBaseline(_ element: Element, height: CGFloat) -> CGFloat?
 }
@@ -14,6 +15,7 @@ public extension TextMeasurer {
     func textBrokeLines(_ element: Element) -> Bool? { nil }
     func imagePlaced(_ element: Element) {}
     func measureControl(_ element: Element, maxWidth: CGFloat) -> CGSize? { nil }
+    func mediaSize(_ element: Element, offered: CGSize) -> CGSize? { measureControl(element, maxWidth: offered.width) }
     func firstBaseline(_ element: Element) -> CGFloat? { nil }
     func fieldBaseline(_ element: Element, height: CGFloat) -> CGFloat? { nil }
 }
@@ -63,6 +65,8 @@ public final class LayoutEngine {
     private var movesOverflowed = false
     private var movesShifted = false
     private var movedElements: [Element] = []
+    package var leftPlaces: [(element: Element, frame: CGRect)]?
+    package var leftOffsets: [(element: Element, offset: CGPoint)] = []
 
     public func recordMoves() {
         movesRecorded = true
@@ -80,6 +84,7 @@ public final class LayoutEngine {
 
     @inline(__always)
     private func noteMove(_ e: Element, to origin: CGPoint) {
+        if leftPlaces != nil, e.frame != .zero { leftPlaces?.append((e, e.frame)) }
         guard movesRecorded else { return }
         if e.frame.origin != origin { movesShifted = true }
         if movedElements.count < LayoutEngine.movedLimit { movedElements.append(e) } else { movesOverflowed = true }
@@ -221,6 +226,11 @@ public final class LayoutEngine {
         let s = self.size(root, size)
         place(root, CGRect(origin: .zero, size: CGSize(width: size.width.isFinite ? size.width : s.width, height: size.height.isFinite ? size.height : s.height)))
         if !resizeAnchors.isEmpty { restoreResizeAnchors() }
+    }
+
+    func rootSize(_ root: Element, in proposal: CGSize) -> CGSize {
+        if root.boundaryCount > 0 { relayoutBoundaries(root) }
+        return size(root, proposal)
     }
 
     public static let panel3DWidth: CGFloat = 320
@@ -875,6 +885,11 @@ public final class LayoutEngine {
         return mainAvail
     }
 
+    private static func takesShare(_ c: Element, vertical: Bool) -> Bool {
+        guard let box = c.storedStyle.layoutBox, let share = vertical ? box.height : box.width else { return false }
+        return share < 1
+    }
+
     private func arrange(_ e: Element, _ inner: CGSize, place: Bool, fixed: Bool = false, range: inout MeasureWidthRange, previousWidth: CGFloat = 0, previousHeight: CGFloat = 0) -> CGSize {
         let padding = e.storedStyle.padding
         let origin = CGPoint(x: padding.leading, y: padding.top)
@@ -950,6 +965,7 @@ public final class LayoutEngine {
             var y: CGFloat = e.contentInsetTop
             var w: CGFloat = 0
             let priorOffset = e.scrollOffset.y
+            if place, leftPlaces != nil { leftOffsets.append((e, e.scrollOffset)) }
             let bottom = place && inner.height.isFinite && e.anchorsBottom
             if bottom {
                 var total = e.contentInsetTop + e.contentInsetBottom
@@ -1002,6 +1018,7 @@ public final class LayoutEngine {
             var h: CGFloat = 0
             let mirrored = place && e.storedDirection & Element.directionRTL != 0
             let oldContentWidth = e.contentSize.width
+            if place, leftPlaces != nil { leftOffsets.append((e, e.scrollOffset)) }
             let keep = place && e.frame.width < previousWidth ? visibleReveal(in: e, width: previousWidth) : nil
             if mirrored {
                 var total: CGFloat = 0
@@ -1045,7 +1062,7 @@ public final class LayoutEngine {
             measurer.imagePlaced(e)
             return inner
         case .media:
-            if e.storedStyle.height == nil, let m = measurer.measureControl(e, maxWidth: inner.width) { return m }
+            if e.storedStyle.height == nil, let m = measurer.mediaSize(e, offered: inner) { return m }
             return .zero
         case .spacer, .svg:
             return .zero
@@ -1056,8 +1073,6 @@ public final class LayoutEngine {
         case .spinner:
             return CGSize(width: 20, height: 20)
         case .radialProgress, .infiniteProgress, .voiceBlob:
-            return CGSize(width: 40, height: 40)
-        case .storyRing:
             return CGSize(width: 40, height: 40)
         case .glassWave:
             let wave = LoomGlassWaveSpec(e.storedStyle.glassWave)
@@ -1129,6 +1144,8 @@ public final class LayoutEngine {
             sizes[i] = cs
             size.width = max(size.width, cs.width)
             size.height = max(size.height, cs.height)
+            if inner.width.isFinite, LayoutEngine.takesShare(c, vertical: false) { size.width = max(size.width, inner.width) }
+            if inner.height.isFinite, LayoutEngine.takesShare(c, vertical: true) { size.height = max(size.height, inner.height) }
         }
         if !place, size.width < inner.width, inner.width.isFinite, LayoutEngine.canNarrowBox(e, children, inner.width) {
             range = .narrower
@@ -1435,6 +1452,7 @@ public final class LayoutEngine {
             let answer = size(child, inner)
             width = max(width, answer.width)
             height += answer.height
+            if inner.width.isFinite, LayoutEngine.takesShare(child, vertical: false) { width = max(width, inner.width) }
         }
         if width < inner.width, inner.width.isFinite, LayoutEngine.canNarrowBox(e, children, inner.width) {
             range = .narrower
@@ -1737,6 +1755,7 @@ public final class LayoutEngine {
         while j < count {
             sum += main(sizes[j])
             cross = max(cross, vertical ? sizes[j].width : sizes[j].height)
+            if crossAvail.isFinite, LayoutEngine.takesShare(children[j], vertical: !vertical) { cross = max(cross, crossAvail) }
             j += 1
         }
         if mainAvail.isFinite { used = totalSpacing + sum }
@@ -2260,6 +2279,11 @@ public final class LayoutEngine {
         return shifted
     }
 
+    static func fillsColumn(_ c: Element) -> Bool {
+        let s = c.storedStyle
+        return s.width == nil && (s.widthPercent ?? 1) >= 1
+    }
+
     private func grid(_ e: Element, _ inner: CGSize, place: Bool, origin: CGPoint) -> CGSize {
         let children = e.layoutChildren
         let n = e.storedStyle.columns
@@ -2278,7 +2302,10 @@ public final class LayoutEngine {
             if place {
                 for (k, c) in slice.enumerated() {
                     let x = CGFloat(k) * (colW + spacing)
-                    self.place(c, CGRect(x: origin.x + x, y: origin.y + y, width: colW, height: rowHeight))
+                    let own = size(c, proposal)
+                    let w = LayoutEngine.fillsColumn(c) ? colW : min(own.width, colW)
+                    let h = c.storedStyle.height?.isFinite == true ? own.height : rowHeight
+                    self.place(c, CGRect(x: origin.x + x, y: origin.y + y, width: w, height: h))
                 }
             }
             y += rowHeight + spacing
@@ -2311,6 +2338,7 @@ public final class LayoutEngine {
             x += s.width + spacing
             lineH = max(lineH, s.height)
             maxW = max(maxW, x - spacing)
+            if inner.width.isFinite, LayoutEngine.takesShare(c, vertical: false) { maxW = max(maxW, inner.width) }
         }
         return CGSize(width: maxW, height: y + lineH)
     }

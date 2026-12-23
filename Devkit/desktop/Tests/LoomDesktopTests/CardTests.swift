@@ -118,6 +118,20 @@ final class CardTests: XCTestCase {
         return try XCTUnwrap(Desktop.card).frame
     }
 
+    func testAModalWithPagesOpensAtItsFinalHeight() throws {
+        let frame = try openModal("""
+        meta width = 300
+        state page = 0
+        Pager(selection: $page) {
+            ScrollView { List(spacing: 0) { for i in range(2) key i { Rect().fillWidth().frame(height: 60) } } }
+            ScrollView { List(spacing: 0) { for i in range(5) key i { Rect().fillWidth().frame(height: 60) } } }
+        }
+        """)
+        XCTAssertEqual(frame.height, 300)
+        draw()
+        XCTAssertEqual(Desktop.card?.frame, frame)
+    }
+
     func testAModalFollowsTheHeightOfItsContent() throws {
         let frame = try openModal("""
         title "Rows"
@@ -138,6 +152,24 @@ final class CardTests: XCTestCase {
         top?.show(["rows": .int(3)])
         draw()
         XCTAssertEqual(Desktop.card?.frame.height, 196)
+    }
+
+    func testAnAnimatedUpdateMovesInsideAModal() throws {
+        _ = try openModal("""
+        meta width = 300
+        state on = false
+        ZStack(alignment: .topLeading) { Rect().fill("#ff0000").frame(width: 40, height: 40).offset(x: on ? 100 : 0).id("box") }.fillWidth().frame(height: 100).onTap { withAnimation(1) { on = !on } }.id("area")
+        """)
+        try tap("area")
+        let modal = try XCTUnwrap(top)
+        XCTAssertNotNil(modal.painter.wake)
+        for (seconds, x) in [(0.0, 0.0), (0.5, 100 * LoomCurve(kind: .timing("easeOut"), duration: 1, delay: 0).progress(at: 0.5)), (0.5, 100), (0, 100)] {
+            draw(after: seconds)
+            var box: Element?
+            modal.runtime.root.forEachDescendant { if $0.style.id == "box" { box = $0 } }
+            XCTAssertEqual(modal.painter.shown(try XCTUnwrap(box)).look.turn.x, x, accuracy: 1e-6)
+        }
+        XCTAssertNil(modal.painter.wake)
     }
 
     func testTheListScrollsUnderTheHeaderAndShowsItsEdge() throws {
@@ -308,6 +340,61 @@ final class CardTests: XCTestCase {
         XCTAssertEqual(try openPopover(), CGRect(x: 12, y: 54, width: 200, height: 100))
     }
 
+    func testAPopoverFollowsAReplacementAnchorInItsPage() throws {
+        try write("page", """
+        state on = false
+        state visibility = "visible"
+        on poke() { on = !on }
+        on showAnchor(value) { visibility = value }
+        ZStack {
+            if visibility != "removed" {
+                if on {
+                    Rect().fill(.accent).frame(width: 40, height: 40).onTap { emit("open", "popover") }.id("anchor")
+                } else {
+                    Rect().fill(.text).frame(width: 40, height: 40).onTap { emit("open", "popover") }.id("anchor")
+                }
+            }
+        }.hidden(visibility == "hidden")
+        """)
+        try write("popover", """
+        meta presentation = "popover"
+        meta width = 60
+        meta height = 50
+        meta autoclose = false
+        Rect().fillWidth().fillHeight().onTap {}.id("anchor")
+        """)
+        try start()
+        let source = try XCTUnwrap(page)
+        let original = try XCTUnwrap(source.element(withId: "anchor"))
+        let point = try source.tapPoint("anchor")
+        click(point)
+        let popover = try XCTUnwrap(Desktop.card)
+
+        XCTAssertTrue(source.send("poke"))
+        draw()
+        let replacement = try XCTUnwrap(source.element(withId: "anchor"))
+        XCTAssertFalse(replacement === original)
+        XCTAssertFalse(LoomLazyAnchor.isAttached(original, in: source.runtime))
+        XCTAssertEqual(try source.tapPoint("anchor"), point)
+        XCTAssertTrue(Desktop.card === popover)
+
+        XCTAssertTrue(source.send("showAnchor", [.string("hidden")]))
+        draw()
+        XCTAssertTrue(source.hasElement("anchor"))
+        XCTAssertThrowsError(try source.tapPoint("anchor"))
+        XCTAssertNil(Desktop.card)
+
+        XCTAssertTrue(source.send("showAnchor", [.string("visible")]))
+        draw()
+        click(point)
+        XCTAssertNotNil(Desktop.card)
+        XCTAssertTrue(source.send("showAnchor", [.string("removed")]))
+        draw()
+        XCTAssertFalse(source.hasElement("anchor"))
+        XCTAssertNil(Desktop.card)
+        XCTAssertTrue(Desktop.screen === source)
+    }
+
     func testAPopoverClosesWhenThePointerLeaves() throws {
         let frame = try openPopover(), outside = CGPoint(x: frame.midX, y: frame.maxY + 60)
         for p in [CGPoint(x: frame.midX, y: frame.maxY + 15), CGPoint(x: 50, y: 25)] {
@@ -351,6 +438,31 @@ final class CardTests: XCTestCase {
         try tap("done")
         XCTAssertNil(Desktop.card)
         XCTAssertEqual(page?.runtime.value(of: "clicks"), .int(0))
+    }
+
+    func testAPopoverReportsAClickedStepWhenItCloses() throws {
+        let frame = try openPopover(), below = CGPoint(x: frame.midX, y: frame.maxY + 60)
+        XCTAssertTrue(Desktop.close())
+        try write("popover", """
+        meta presentation = "popover"
+        meta width = 200
+        meta height = 100
+        state picks = []
+        VStack(spacing: 0) {
+            StepSlider(value: 0, steps: ["A", "B", "C"]).padding(h: 14, v: 12).fillWidth().onChange { picks = picks + [newValue] }.id("steps")
+        }
+        """)
+        let ways: [() throws -> Void] = [{ self.move(to: below); self.draw(after: 0.25) }, { self.click(below) }, { try self.press("escape") }]
+        for leave in ways {
+            try tap("open")
+            let popover = top, steps = try place("steps")
+            click(CGPoint(x: steps.maxX - 14, y: steps.minY + 47))
+            XCTAssertEqual(popover?.runtime.value(of: "picks"), .list([]))
+            try leave()
+            XCTAssertNil(Desktop.card)
+            draw(after: 1)
+            XCTAssertEqual(popover?.runtime.value(of: "picks"), .list([.int(2)]))
+        }
     }
 
     func testAModalReplacesThePopoverThatOpensIt() throws {
@@ -493,6 +605,36 @@ final class CardTests: XCTestCase {
         let nodes = try XCTUnwrap(Desktop.screen?.accessNodes())
         XCTAssertEqual(nodes.filter { $0.element.style.id == "open" }.count, 1)
         XCTAssertEqual(nodes.filter { $0.element.style.id == "own" }.count, 1)
+    }
+
+    func testAssistiveTechnologySeesOnlyTheEditMenuOfACard() throws {
+        for isModal in [true, false] {
+            _ = isModal ? try openModal("meta closeButton = true\nstate text = \"\"\nVStack { TextField(\"Text\", text: $text).id(\"own\").frame(width: 200, height: 30) }")
+                : try openPopover("meta acceptsFocus = true")
+            let window = try XCTUnwrap(Desktop.screen), field = try place("own")
+            let close = try XCTUnwrap(window.accessNodes().first { isModal ? $0.label == "Close" : $0.element.style.id == "done" })
+            mouse(1, Float(field.midX), Float(field.midY), 1, 1, 0)
+            draw()
+            XCTAssertEqual(window.accessNodes().map(\.label), EditMenu.Command.editing.map(\.title))
+            close.screen?.perform(close, .press, value: .nan, text: "")
+            XCTAssertNotNil(Desktop.card)
+            try press("escape")
+            close.screen?.perform(close, .press, value: .nan, text: "")
+            XCTAssertNil(Desktop.card)
+        }
+    }
+
+    func testAScreenReaderSetsAMenuSliderWithoutLeavingTheFieldOfACard() throws {
+        _ = try openPopover("meta acceptsFocus = true")
+        try tap("own")
+        var values: [Double] = []
+        let row = Value.record(["title": .string("Speed"), "slider": .record(["max": .int(2), "value": .int(1)])])
+        XCTAssertEqual(top?.showMenu([row], slide: { _, _, value, _ in values.append(value) }) { _ in }, true)
+        let window = try XCTUnwrap(Desktop.screen), slider = try XCTUnwrap(window.accessNodes().first)
+        window.described = [Screen.Described(id: slider.id, part: slider.part): slider]
+        window.perform(slider.id, part: slider.part, action: Access.Action.edit.rawValue, value: 1.5, text: "")
+        XCTAssertEqual(values, [1.5])
+        XCTAssertEqual(top?.holdsKeyboard, true)
     }
 
     func testStepsAndPicturesFindTheElementsOfACard() throws {

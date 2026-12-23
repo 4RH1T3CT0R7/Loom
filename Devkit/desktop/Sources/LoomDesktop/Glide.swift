@@ -48,6 +48,7 @@ extension Screen {
         scrollRouter.reset()
         titleWheel = TitleWheel()
         endGlide()
+        endLiveScroll()
         painter.swipes.lift(cancelled: true)
         for id in Array(pageSwipes.keys) { settlePage(id, cancelled: true) }
         for child in nested.values { child.cancelScroll() }
@@ -107,7 +108,7 @@ extension Screen {
             scrollPoint = p
             cancelScrollEnd()
             if Self.endsScrollAtRest {
-                cancelScrollEnd = clock.schedule(scrollRouter.gestureTimeout) { [weak self] in self?.endScrollGesture(.ended) }
+                cancelScrollEnd = clock.schedule(scrollRouter.gestureTimeout) { [weak self] in self?.endOwnScrollRoute(.ended) }
             }
         }
         let unit = precise ? 1 : Self.wheelLineHeight
@@ -115,7 +116,16 @@ extension Screen {
     }
 
     func endScrollGesture(_ phase: LoomEventPhase) {
-        for child in nested.values { child.endScrollGesture(phase) }
+        endWindowScroll(phase == .cancelled ? .cancelled : .ended)
+        endScrollRoute(phase)
+    }
+
+    func endScrollRoute(_ phase: LoomEventPhase) {
+        for child in nested.values { child.endScrollRoute(phase) }
+        endOwnScrollRoute(phase)
+    }
+
+    private func endOwnScrollRoute(_ phase: LoomEventPhase) {
         guard scrollRoute.isResolved else { return }
         cancelScrollEnd()
         _ = deliverScroll(phase, to: nil, at: scrollPoint, dx: 0, dy: 0, precise: true)
@@ -131,7 +141,7 @@ extension Screen {
 
     func performScroll(_ action: Int32, on e: Element, at local: CGPoint, dx: Double, dy: Double, precise: Bool, phase: String = "", momentum: String = "") {
         painter.followsPointer = true
-        runtime.perform(action: action, on: e, arguments: LoomScrollRoute.arguments(for: e, dx: dx, dy: dy, at: CGPoint(x: logicalX(local.x, in: e), y: Double(local.y)), phase: phase, momentum: momentum, time: clock.now, precise: precise, modifiers: Self.modifiers(0)))
+        runtime.perform(action: action, on: e, arguments: LoomScrollRoute.arguments(for: e, dx: dx, dy: dy, at: CGPoint(x: logicalX(local.x, in: e), y: Double(local.y)), phase: phase, momentum: momentum, time: clock.now, precise: precise, modifiers: Self.modifiers(scrollModifiers)))
     }
 
     private func moveGlide(_ p: CGPoint, dx: Double, dy: Double) -> Bool {

@@ -51,14 +51,6 @@ struct GPUITextRun: Equatable {
     var opacity: Float = 1
 }
 
-struct GPUIPathCommand: Equatable {
-    enum Verb: UInt32 { case move, line, quadratic, cubic, close }
-    var verb: Verb
-    var first = CGPoint.zero
-    var second = CGPoint.zero
-    var third = CGPoint.zero
-}
-
 struct GPUIPath: Equatable {
     enum Paint: UInt32 { case fill, stroke }
     enum Cap: UInt32 { case butt, round, square }
@@ -75,19 +67,6 @@ struct GPUIPath: Equatable {
     var trimEnd: Float = 1
     var dashPhase: Float = 0
     var dashes: [Float] = []
-}
-
-struct GPUIRing: Equatable {
-    struct Arc: Equatable {
-        var start: Float
-        var length: Float
-    }
-    var rect: CGRect
-    var radius: Float
-    var width: Float
-    var top: UInt32
-    var bottom: UInt32
-    var arcs: [Arc]
 }
 
 struct GPUIGlassLook: Equatable {
@@ -137,7 +116,6 @@ enum GPUIItem: Equatable {
     case gradient(GPUIGradient)
     case image(GPUIImage)
     case path(GPUIPath)
-    case ring(GPUIRing)
     case text(GPUITextRun)
     case pushClip(CGRect, GPUIRadii)
     case popClip
@@ -188,6 +166,13 @@ extension GPUIDisplaySink {
 
 extension GPUIColor {
     private static let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    private static let extendedSRGB = CGColorSpace(name: CGColorSpace.extendedSRGB) ?? sRGB
+
+    static func channels(_ color: CGColor) -> SIMD4<Double>? {
+        guard color.pattern == nil, let channels = color.converted(to: extendedSRGB, intent: .defaultIntent, options: nil)?.components, channels.count == 4 else { return nil }
+        return SIMD4(Double(channels[0]), Double(channels[1]), Double(channels[2]), Double(channels[3]))
+    }
 
     static func packed(_ color: CGColor) -> UInt32 {
         guard color.pattern == nil, let channels = color.converted(to: sRGB, intent: .defaultIntent, options: nil)?.components else { return 0 }
@@ -292,7 +277,7 @@ private struct GPUIDisplayListWriter {
         case registerGlyph, releaseGlyph, registerText, releaseText, text, registerColorGlyph
         case keep = 32
         case radialGradient = 64, sweepGradient, beginMask, maskContent, endMask
-        case backdrop, beginShadow, endShadow, pushBlend, popBlend, pushLayer, popLayer, ring
+        case backdrop, beginShadow, endShadow, pushBlend, popBlend, pushLayer, popLayer
     }
 
     private var words = ContiguousArray<UInt32>()
@@ -469,18 +454,6 @@ private struct GPUIDisplayListWriter {
             scalar(path.dashPhase)
             word(UInt32(path.dashes.count))
             for dash in path.dashes { scalar(dash) }
-        case let .ring(ring):
-            record(.ring, 36 + ring.arcs.count * 8)
-            rect(ring.rect)
-            scalar(ring.radius)
-            scalar(ring.width)
-            word(ring.top)
-            word(ring.bottom)
-            word(UInt32(ring.arcs.count))
-            for arc in ring.arcs {
-                scalar(arc.start)
-                scalar(arc.length)
-            }
         case let .text(run):
             record(.text, 44)
             resource(run.resource)

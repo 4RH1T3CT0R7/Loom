@@ -1,13 +1,13 @@
 use super::stage::{self, corners, rect};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui::{App, BgraImage, Bounds, Corners, ImageFrame, Pixels, RenderImage, Window};
+use gpui::{App, BgraImage, Bounds, Corners, ImageFrame, ImageId, Pixels, RenderImage, Window};
 use loom_media::{MAX_LOTTIE_JSON_BYTES, STICKER_REST, loom_media_close, loom_media_duration, loom_media_frame_at, loom_media_frame_count, loom_media_frame_index, loom_media_frame_start, loom_media_height, loom_media_open_lottie_json, loom_media_open_path, loom_media_rest, loom_media_take_still, loom_media_width};
 use safer_ffi::prelude::*;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Condvar, LazyLock, Mutex,
+        Arc, Condvar, LazyLock, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
@@ -57,6 +57,57 @@ impl Pixmap {
     }
 }
 
+#[derive(Default)]
+struct StillImages {
+    by_content: HashMap<(u32, u32, u64), Vec<Weak<RenderImage>>>,
+    shared: HashMap<ImageId, Weak<RenderImage>>,
+    insertions: u32,
+}
+
+impl StillImages {
+    const KEYS: usize = 4096;
+    const COLLISIONS: usize = 4;
+    fn fingerprint(bytes: &[u8]) -> u64 {
+        let pixels = bytes.as_chunks::<4>().0;
+        let count = pixels.len().min(32);
+        let mut hash = 0x517c_c1b7_2722_0a95u64;
+        for i in 0..count {
+            let at = i * (pixels.len() - 1) / (count - 1).max(1);
+            hash = (hash.rotate_left(5) ^ u64::from(u32::from_le_bytes(pixels[at])))
+                .wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        hash
+    }
+
+    fn intern(&mut self, mut pixels: Pixmap) -> Pixmap {
+        self.insertions = self.insertions.wrapping_add(1);
+        if self.insertions % 256 == 0 {
+            self.by_content.retain(|_, bucket| {
+                bucket.retain(|weak| weak.strong_count() != 0);
+                !bucket.is_empty()
+            });
+            self.shared.retain(|_, weak| weak.strong_count() != 0);
+        }
+        let key = (pixels.width, pixels.height, Self::fingerprint(pixels.bytes()));
+        if let Some(bucket) = self.by_content.get_mut(&key) {
+            bucket.retain(|weak| weak.strong_count() != 0);
+            for candidate in bucket.iter().filter_map(Weak::upgrade) {
+                if candidate.as_bytes(0) == Some(pixels.bytes()) {
+                    self.shared.entry(candidate.id).or_insert_with(|| Arc::downgrade(&candidate));
+                    pixels.image = candidate;
+                    return pixels;
+                }
+            }
+            if bucket.len() < Self::COLLISIONS {
+                bucket.push(Arc::downgrade(&pixels.image));
+            }
+        } else if self.by_content.len() < Self::KEYS {
+            self.by_content.insert(key, vec![Arc::downgrade(&pixels.image)]);
+        }
+        pixels
+    }
+}
+
 struct Decoded {
     pixels: Pixmap,
     reduced: Option<Pixmap>,
@@ -91,13 +142,19 @@ impl OpenInput {
 enum Job {
     Open(Request, OpenInput),
     Frame(Request, u64, i64, bool),
-    Reduce(Request, i64, Arc<RenderImage>, (u32, u32)),
+    Reduce(Request, Weak<RenderImage>, (u32, u32)),
+}
+
+impl Job {
+    fn reduce(request: Request, image: &Arc<RenderImage>, size: (u32, u32)) -> Self {
+        Self::Reduce(request, Arc::downgrade(image), size)
+    }
 }
 
 enum Done {
     Opened(Request, u64),
     Frame(Request, i64, Option<Decoded>),
-    Reduced(Request, i64, Option<Pixmap>),
+    Reduced(Request, Weak<RenderImage>, Option<Pixmap>),
 }
 
 struct Pool {
@@ -146,8 +203,14 @@ fn work(mut next: impl FnMut() -> Option<Job>) {
             }
             Job::Frame(request, media, tick, softens) => (request.generation == GENERATION.load(Ordering::Acquire))
                 .then(|| Done::Frame(request, tick, decoded(media, tick as f64 * TICK, softens))),
-            Job::Reduce(request, tick, image, size) => (request.generation == GENERATION.load(Ordering::Acquire))
-                .then(|| Done::Reduced(request, tick, reduced(&image, size))),
+            Job::Reduce(request, source, size)
+                if request.generation == GENERATION.load(Ordering::Acquire) =>
+            {
+                source
+                    .upgrade()
+                    .map(|image| Done::Reduced(request, source, reduced(&image, size)))
+            }
+            Job::Reduce(..) => None,
         };
         let mut stale_handle = 0;
         if let Ok(mut state) = POOL.done.lock() {
@@ -220,6 +283,7 @@ pub fn wait() -> bool {
 struct Media {
     handle: u64,
     ticket: u64,
+    host_ticket: u64,
     failed: bool,
     duration: f64,
     frames: u32,
@@ -240,7 +304,11 @@ struct Media {
 
 impl Media {
     fn request(&self, generation: u64, id: u32) -> Request {
-        Request { generation, id, ticket: self.ticket }
+        Request { generation, id, ticket: self.request_ticket() }
+    }
+
+    fn request_ticket(&self) -> u64 {
+        if self.handle == hosted::HANDLE { self.host_ticket } else { self.ticket }
     }
 
     fn needs(&self, tick: i64) -> bool {
@@ -263,6 +331,7 @@ struct Store {
     items: Vec<Media>,
     paths: HashMap<String, u32>,
     retired: Vec<Arc<RenderImage>>,
+    still_images: StillImages,
 }
 
 impl Store {
@@ -369,6 +438,7 @@ pub fn reset() {
         }
         s.paths.clear();
         s.retired.clear();
+        s.still_images = StillImages::default();
     });
     let stale = POOL.done.lock().map(|mut s| std::mem::take(&mut s.1)).unwrap_or_default();
     for result in stale {
@@ -411,12 +481,13 @@ fn apply(done: Vec<Done>) -> Vec<Arc<RenderImage>> {
                     media.frames = loom_media_frame_count(handle);
                     media.size = (loom_media_width(handle), loom_media_height(handle));
                 }
-                Done::Reduced(request, tick, reduced) => {
+                Done::Reduced(request, source, reduced) => {
                     if request.generation == s.generation
                         && let Some(media) = s.items.get_mut(request.id as usize)
-                        && media.ticket == request.ticket
-                        && media.tick == tick
+                        && media.request_ticket() == request.ticket
                         && media.reducing
+                        && let Some(pixels) = media.pixels.as_ref()
+                        && Weak::ptr_eq(&source, &Arc::downgrade(&pixels.image))
                     {
                         media.reduced = reduced;
                         media.reducing = false;
@@ -430,7 +501,7 @@ fn apply(done: Vec<Done>) -> Vec<Arc<RenderImage>> {
                     media.wanted = None;
                     media.tick = tick;
                     if let Some(Decoded { pixels, reduced }) = decoded {
-                        media.pixels = Some(pixels);
+                        media.pixels = Some(if media.frames == 1 { s.still_images.intern(pixels) } else { pixels });
                         media.reduced = reduced;
                         media.reducing = false;
                         s.retired.extend(media.prepared.drain().map(|(_, image)| image));
@@ -470,12 +541,26 @@ fn retire_idle(store: &mut Store) {
     }
 }
 
+fn remove_live_retirements(store: &Store, retired: &mut Vec<Arc<RenderImage>>) {
+    let shared = &store.still_images.shared;
+    if !retired.iter().any(|image| shared.contains_key(&image.id)) { return; }
+    let mut candidates: HashSet<_> = retired.iter()
+        .filter_map(|image| shared.contains_key(&image.id).then_some(image.id))
+        .collect();
+    for image in store.items.iter().flat_map(|media| media.prepared.values()) {
+        candidates.remove(&image.id);
+        if candidates.is_empty() { break; }
+    }
+    retired.retain(|image| !shared.contains_key(&image.id) || candidates.remove(&image.id));
+}
+
 pub fn sweep(cx: &mut App, window: &mut Window) {
     let done = POOL.done.lock().map(|mut s| std::mem::take(&mut s.1)).unwrap_or_default();
     let mut retired = apply(done);
     STORE.with_borrow_mut(|s| {
         retire_idle(s);
         retired.extend(std::mem::take(&mut s.retired));
+        remove_live_retirements(s, &mut retired);
     });
     retired.extend(pixels::sweep());
     for image in retired {
@@ -831,6 +916,47 @@ pub mod tests {
     }
 
     #[test]
+    fn queued_reductions_release_unowned_sources_and_finish_live_sources() {
+        let _guard = exclusive();
+        reset();
+        let request = STORE.with_borrow(|s| Request { generation: s.generation, id: 0, ticket: 0 });
+        let side = super::super::blur::SOURCE_SIDE;
+        let width = side + 1;
+        let (send, receive) = channel();
+        let dropped = dummy_image(width, 1);
+        let dropped_source = Arc::downgrade(&dropped);
+        send.send(Job::reduce(request, &dropped, (width, 1)))
+            .unwrap();
+        drop(dropped);
+        assert!(dropped_source.upgrade().is_none());
+
+        let live = dummy_image(width, 1);
+        send.send(Job::reduce(request, &live, (width, 1)))
+            .unwrap();
+        STORE.with_borrow_mut(|s| {
+            s.items.push(Media {
+                pixels: Some(Pixmap {
+                    width,
+                    height: 1,
+                    image: live,
+                }),
+                reducing: true,
+                ..Media::default()
+            });
+        });
+        drop(send);
+        for job in receive {
+            submit(job);
+        }
+        wait_until(|| STORE.with_borrow(|s| !s.items[0].reducing));
+        STORE.with_borrow(|s| {
+            let pixels = s.items[0].reduced.as_ref().unwrap();
+            assert_eq!((pixels.width, pixels.height), (side, 1));
+        });
+        reset();
+    }
+
+    #[test]
     fn closing_or_resetting_a_lottie_drops_queued_json_before_it_opens() {
         let _guard = exclusive();
         reset();
@@ -871,6 +997,57 @@ pub mod tests {
         assert_eq!(loom_image_width(sample), 0);
         assert_eq!(still::loom_image_lottie_sample(image, pixels.as_slice().into(), 1), 0);
         STORE.with_borrow(|s| assert_eq!(s.vacant, vec![sample - 1, image.id - 1]));
+        reset();
+    }
+
+    #[test]
+    fn reduction_for_retained_pixels_completes_after_a_frame_decode_fails() {
+        let _guard = exclusive();
+        reset();
+        let side = super::super::blur::SOURCE_SIDE;
+        let width = side + 1;
+        let image = dummy_image(width, 1);
+        let generation = STORE.with_borrow_mut(|s| {
+            s.items.push(Media {
+                tick: 4,
+                wanted: Some(5),
+                pixels: Some(Pixmap {
+                    width,
+                    height: 1,
+                    image: Arc::clone(&image),
+                }),
+                reducing: true,
+                ..Media::default()
+            });
+            s.generation
+        });
+
+        let request = Request { generation, id: 0, ticket: 0 };
+        apply(vec![Done::Frame(request, 5, None)]);
+        STORE.with_borrow(|s| {
+            let media = &s.items[0];
+            assert_eq!(media.tick, 5);
+            assert!(matches!(
+                media.pixels.as_ref(),
+                Some(pixels) if Arc::ptr_eq(&pixels.image, &image)
+            ));
+        });
+        apply(vec![Done::Reduced(
+            request,
+            Arc::downgrade(&image),
+            reduced(&image, (width, 1)),
+        )]);
+        STORE.with_borrow(|s| {
+            let media = &s.items[0];
+            assert!(!media.reducing);
+            assert_eq!(
+                media
+                    .reduced
+                    .as_ref()
+                    .map(|pixels| (pixels.width, pixels.height)),
+                Some((side, 1))
+            );
+        });
         reset();
     }
 
@@ -943,6 +1120,80 @@ pub mod tests {
 
     fn paint_at(id: u32, time: f64) -> bool {
         loom_image_paint(id, time, 0., 0., 64., 48., 0., 0., 64., 48., 0., 0., 0., 0., 0, 1.)
+    }
+
+    #[test]
+    fn still_pool_checks_all_bytes_and_shape_without_owning_images() {
+        let mut pool = StillImages::default();
+        let data = vec![255; 64 * 4];
+        let first = pool.intern(Pixmap::from_bgra(64, 1, data.clone()).unwrap());
+        let same = pool.intern(Pixmap::from_bgra(64, 1, data.clone()).unwrap());
+        assert!(Arc::ptr_eq(&first.image, &same.image));
+        let other_shape = pool.intern(Pixmap::from_bgra(1, 64, data.clone()).unwrap());
+        assert!(!Arc::ptr_eq(&first.image, &other_shape.image));
+        let mut changed = data;
+        changed[4] = 0;
+        assert_eq!(StillImages::fingerprint(first.bytes()), StillImages::fingerprint(&changed));
+        let other = pool.intern(Pixmap::from_bgra(64, 1, changed.clone()).unwrap());
+        assert!(!Arc::ptr_eq(&first.image, &other.image));
+        assert_eq!(other.bytes(), &changed);
+        let weak = Arc::downgrade(&first.image);
+        drop(first);
+        drop(same);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn separate_decoded_still_paths_share_exact_pixels() {
+        let _guard = exclusive();
+        reset();
+        let path = fixture("sample.png");
+        let alternate = format!("{}/./sample.png", std::path::Path::new(&path).parent().unwrap().display());
+        let first = open_path(&path);
+        let second = open_path(&alternate);
+        assert_ne!(first, second);
+        wait_until(|| {
+            let first_ready = paint_at(first, 0.);
+            let second_ready = paint_at(second, 0.);
+            first_ready && second_ready
+        });
+        STORE.with_borrow(|s| {
+            let first_media = &s.items[first as usize - 1];
+            let second_media = &s.items[second as usize - 1];
+            assert_eq!((first_media.frames, second_media.frames), (1, 1));
+            let first_image = &first_media.pixels.as_ref().unwrap().image;
+            let second_image = &second_media.pixels.as_ref().unwrap().image;
+            assert!(Arc::ptr_eq(first_image, second_image));
+        });
+        reset();
+        stage::reset();
+    }
+
+    #[test]
+    fn retirement_keeps_shared_prepared_images_but_not_offscreen_cpu_pixels() {
+        let mut store = Store::default();
+        let pixels = store.still_images.intern(Pixmap::from_bgra(1, 1, vec![1, 2, 3, 255]).unwrap());
+        let duplicate = store.still_images.intern(Pixmap::from_bgra(1, 1, vec![1, 2, 3, 255]).unwrap());
+        let shared = duplicate.image;
+        assert!(Arc::ptr_eq(&pixels.image, &shared));
+        store.items.push(Media {
+            pixels: Some(pixels),
+            prepared: HashMap::from([((0, 255), shared.clone())]),
+            ..Media::default()
+        });
+        let unique = dummy_image(1, 1);
+        let mut retired = vec![unique.clone(), unique.clone()];
+        remove_live_retirements(&store, &mut retired);
+        assert_eq!(retired.len(), 2);
+        retired.extend([shared.clone(), shared.clone()]);
+        remove_live_retirements(&store, &mut retired);
+        assert!(retired.iter().all(|image| Arc::ptr_eq(image, &unique)));
+        assert_eq!(retired.len(), 2);
+        store.items[0].prepared.clear();
+        retired.extend([shared.clone(), shared.clone()]);
+        remove_live_retirements(&store, &mut retired);
+        assert_eq!(retired.len(), 3);
+        assert_eq!(retired.iter().filter(|image| Arc::ptr_eq(image, &shared)).count(), 1);
     }
 
     #[test]

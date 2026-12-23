@@ -71,13 +71,16 @@ enum Desktop {
 func frame(_ width: Float, _ height: Float, _ scale: Float, _ time: Double) {
     if let draw = Desktop.draw { return draw(Double(scale)) }
     let size = CGSize(width: Double(width), height: Double(height))
-    Desktop.arrange(in: size, scale: Double(scale), time: time + Desktop.ahead)
-    Desktop.screen?.frame(size, scale: Double(scale), time: time + Desktop.ahead)
+    let now = time + Desktop.ahead
+    Desktop.arrange(in: size, scale: Double(scale), time: now)
+    guard let screen = Desktop.screen else { return }
+    screen.frame(size, scale: Double(scale), time: now)
+    if Desktop.screen === screen { Desktop.followPopoverAnchors(in: size, at: now) }
 }
 
 func mouse(_ kind: UInt32, _ x: Float, _ y: Float, _ button: UInt32, _ clicks: UInt32, _ modifiers: UInt32) {
     let p = CGPoint(x: Double(x), y: Double(y))
-    Desktop.card?.track(kind < 3 ? p : nil, held: kind == 0 && button == 1)
+    Desktop.trackPopovers(at: kind < 3 ? p : nil, held: kind == 0 && button == 1)
     if kind == 1 { Desktop.leavePopovers(at: p) }
     guard let screen = Desktop.screen else { return }
     switch kind {
@@ -91,7 +94,7 @@ func mouse(_ kind: UInt32, _ x: Float, _ y: Float, _ button: UInt32, _ clicks: U
 func scroll(_ x: Float, _ y: Float, _ dx: Float, _ dy: Float, _ precise: Bool) {
     let p = CGPoint(x: Double(x), y: Double(y))
     Desktop.leavePopovers(at: p)
-    Desktop.screen?.scroll(p, dx: Double(dx), dy: Double(dy), precise: precise)
+    Desktop.screen?.scroll(p, dx: Double(dx), dy: Double(dy), precise: precise, modifiers: loom_host_scroll_modifiers())
 }
 
 func key(_ kind: UInt32, _ code: UInt32, _ modifiers: UInt32) {

@@ -1,15 +1,6 @@
 import Foundation
 import LoomCore
 
-struct LoomGlassStretch: Equatable {
-    var scaleX: Double
-    var scaleY: Double
-    var tx: Double
-    var ty: Double
-
-    static let identity = LoomGlassStretch(scaleX: 1, scaleY: 1, tx: 0, ty: 0)
-}
-
 extension LoomGlassTouchPlan {
     static let barLiftDuration = 0.45
 
@@ -31,7 +22,8 @@ extension LoomGlassTouchPlan {
         let p = min(1, max(0, (height - 44) / 116))
         var glow = MetalGlassPress(pressedScale: 1, glowLevel: 0.3 - 0.1 * p, bigGlowLevel: 1 - p)
         glow.glowBaseSize = 1.5 * height
-        glow.glowLimit = 1
+        glow.glowIsWhite = true
+        glow.dragGlowDistance = 50
         return glow
     }
 

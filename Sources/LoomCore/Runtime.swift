@@ -621,10 +621,10 @@ public final class Element {
         body(&s)
         swap(&s, &storedStyle)
     }
-    @usableFromInline var storedChildren: [Element] = []
+    var storedChildren: [Element] = []
     private var storedParent: UnownedElement?
     public internal(set) var children: [Element] {
-        @inlinable get { storedChildren }
+        get { storedChildren }
         set { storedChildren = newValue }
     }
     public internal(set) var parent: Element? {
@@ -635,7 +635,7 @@ public final class Element {
     var storedDirty: Dirty = [.created]
     private var storedBits: UInt8 = Element.touchedBit
     private var measuredRange = MeasureWidthRange.exact
-    @usableFromInline var storedStyleStamp: UInt32 = 0
+    var storedStyleStamp: UInt32 = 0
     public internal(set) var key: Value {
         get { storedKey }
         set {
@@ -707,7 +707,7 @@ public final class Element {
     public var rightToLeft: Bool { storedDirection & Element.directionRTL != 0 }
     public var mirroredInParent: Bool { storedDirection & Element.directionMirrored != 0 }
     public internal(set) var styleStamp: UInt32 {
-        @inlinable get { storedStyleStamp }
+        get { storedStyleStamp }
         set {
             storedStyleStamp = newValue
             textMeasureWidth = .nan
@@ -719,9 +719,9 @@ public final class Element {
         set { storedHitFlags = newValue }
     }
 
-    @usableFromInline var storedFrame = CGRect.zero
+    private var storedFrame = CGRect.zero
     public internal(set) var frame: CGRect {
-        @inlinable get { storedFrame }
+        get { storedFrame }
         set { storedFrame = newValue }
     }
     private var measuredProposal = CGSize.zero
@@ -758,7 +758,7 @@ public final class Element {
         get { storedTextStamp }
         set { storedTextStamp = newValue }
     }
-    @usableFromInline var storedRenderObject: AnyObject?
+    var storedRenderObject: AnyObject?
     var storedTextLayout: AnyObject?
     public var dirty: Dirty {
         get { storedDirty }
@@ -795,7 +795,7 @@ public final class Element {
         set { storedCullPlain = newValue }
     }
     public var renderObject: AnyObject? {
-        @inlinable get { storedRenderObject }
+        get { storedRenderObject }
         set { storedRenderObject = newValue }
     }
     public var textLayout: AnyObject? {
@@ -1069,6 +1069,7 @@ public struct UpdateResult {
     public var animation: Double = 0
     public var animationCurve: LoomCurve?
     package var lazyRowMoves: [LoomLazyRowMove] = []
+    package var changesChildren = false
 }
 
 public final class LoomGeometryTarget {
@@ -2252,6 +2253,7 @@ public final class LoomRuntime {
     private var selectorCount = 0
     private var selectorSeen: [Int: Value] = [:]
     private var pending = UpdateResult()
+    public var willChange: ((Element) -> Void)?
     private var pendingAnimation: Double = 0
     private var actionEffects = 0
     private var pendingAnimationCurve: LoomCurve?
@@ -4664,7 +4666,10 @@ public final class LoomRuntime {
         let layout = d.contains(.layout) || d.contains(.children)
         if layout {
             pending.needsLayout = true
-            if d.contains(.children), !sameRowOrder, e.isLazy { e.lazyState.invalidateCreatedRange() }
+            if d.contains(.children), !sameRowOrder {
+                pending.changesChildren = true
+                if e.isLazy { e.lazyState.invalidateCreatedRange() }
+            }
             if d.contains(.children) || parentChange == .visibility {
                 if d.contains(.children) || e.layoutParentKind == .fits { hierarchyGeneration &+= 1 }
                 if d.contains(.children), scrollTargetBranches.contains(e.node) { scrollTargetGeneration &+= 1 }
@@ -5209,10 +5214,10 @@ public final class LoomRuntime {
         return l
     }
 
-    private func rowKey(_ node: Node, locals: [Value], item: Value) -> Value {
+    private func rowKey(_ node: Node, locals: @autoclosure () -> [Value], item: Value) -> Value {
         guard let p = node.prop(.key) else { return item }
         switch p {
-        case let .expr(x): return plainRowKey(node, x, item) ?? eval(x, locals)
+        case let .expr(x): return plainRowKey(node, x, item) ?? eval(x, locals())
         case let .constant(v): return v
         default: return item
         }
@@ -5310,6 +5315,7 @@ public final class LoomRuntime {
     @inline(__always)
     private func applyProp(_ e: Element, _ i: Int, _ key: PropKey, _ v: Value, initial: Bool, dirty: inout Dirty, inherited: inout Bool, parentChange: inout ParentLayoutChange, census: inout PointerCensus?) {
             if !initial && e.values[i] == v { return }
+            if !initial, pendingAnimation > 0 { willChange?(e) }
             if !initial, key == .changeOf { noteValueChange(e, dynamicIndex: i, old: e.values[i], new: v) }
             if !e.values.isEmpty { e.setValue(i, v) }
             if !initial, key == .id, e.kind == .scroll { scrollTargetGeneration &+= 1 }
@@ -5981,13 +5987,13 @@ public final class LoomRuntime {
         let reconciliation = batch?.reconciliation(of: e)
         let applied = reconciliation?.applied ?? 0
         var reflectedItems: [Value]?
-        if let binding, let batch, applied < batch.ops.count {
+        if let batch, applied < batch.ops.count {
             updateForEachExtraProps(e, changed: changed, localsChanged: localsChanged)
             let node = nodes[Int(e.node)]
             if e.isLazyGrid { e.captureGridAnchor(editing: true) }
             let handled = e.isLazy
-                ? applied == 0 && applyLazyOps(e, node: node, target: binding.target, batch: batch, changed: changed, localsChanged: localsChanged)
-                : applied == 0 && applyEagerOps(e, node: node, target: binding.target, batch: batch, changed: changed, localsChanged: localsChanged)
+                ? applied == 0 && applyLazyOps(e, node: node, batch: batch, changed: changed, localsChanged: localsChanged)
+                : applied == 0 && applyEagerOps(e, node: node, batch: batch, changed: changed, localsChanged: localsChanged)
             if handled { return }
             e.displayOrder = nil
             let savedLocal = localPatchLocal
@@ -6380,7 +6386,7 @@ public final class LoomRuntime {
         }
     }
 
-    private func applyLazyOps(_ e: Element, node: Node, target: ListTarget, batch: PendingListOpBatch, changed: SlotSet, localsChanged: Bool) -> Bool {
+    private func applyLazyOps(_ e: Element, node: Node, batch: PendingListOpBatch, changed: SlotSet, localsChanged: Bool) -> Bool {
         guard e.isLazy, e.offsetsValid, e.displayOrder == nil, !localsChanged, !refreshing, !rowKeyNeedsEval(node),
               !batch.rekeyedLists.contains(ObjectIdentifier(e)) else { return false }
         let oldCount = batch.oldCount
@@ -6520,7 +6526,6 @@ public final class LoomRuntime {
             }
         }
 
-        let extractor = keyExtractor(for: target)
         func recordRemoval(at idx: Int, row: Element?, height: CGFloat) {
             if let row { removedStash[row.key, default: []].append((row, height)) }
             if dirtyHi >= idx { dirtyHi -= 1 }
@@ -6541,7 +6546,7 @@ public final class LoomRuntime {
             shiftLo = Swift.min(shiftLo, idx + 1)
             shiftHi = Int.max
             if !removedStash.isEmpty {
-                let k = extractor.key(of: item, index: idx, eval: { x, locals in self.eval(x, locals) })
+                let k = rowKey(node, locals: rowLocals(e, node: node, item: item, index: idx), item: item)
                 if var bucket = removedStash[k], !bucket.isEmpty {
                     let match = bucket.removeFirst()
                     if bucket.isEmpty { removedStash.removeValue(forKey: k) } else { removedStash[k] = bucket }
@@ -6758,7 +6763,7 @@ public final class LoomRuntime {
         return true
     }
 
-    private func applyEagerOps(_ e: Element, node: Node, target: ListTarget, batch: PendingListOpBatch, changed: SlotSet, localsChanged: Bool) -> Bool {
+    private func applyEagerOps(_ e: Element, node: Node, batch: PendingListOpBatch, changed: SlotSet, localsChanged: Bool) -> Bool {
         guard !e.isLazy, e.displayOrder == nil, !localsChanged, !refreshing, !rowKeyNeedsEval(node) else { return false }
         guard e.children.count == batch.oldCount, maximumElements == LoomRuntimeLimits.elements || !batch.structural else { return false }
         guard case let .list(items) = structuralValue(e, node, .items) else { return false }
@@ -6849,7 +6854,6 @@ public final class LoomRuntime {
             }
         }
 
-        let extractor = keyExtractor(for: target)
         for op in batch.ops {
             switch op {
             case let .remove(idx):
@@ -6862,7 +6866,7 @@ public final class LoomRuntime {
                 shiftHi = Int.max
                 var matched: Element? = nil
                 if !removedStash.isEmpty {
-                    let k = extractor.key(of: item, index: idx, eval: { x, locals in self.eval(x, locals) })
+                    let k = rowKey(node, locals: rowLocals(e, node: node, item: item, index: idx), item: item)
                     if var bucket = removedStash[k], !bucket.isEmpty {
                         matched = bucket.removeFirst()
                         if bucket.isEmpty { removedStash.removeValue(forKey: k) } else { removedStash[k] = bucket }
