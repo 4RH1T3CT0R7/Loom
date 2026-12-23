@@ -2672,10 +2672,10 @@ final class ImageLayer: LoomLayer {
     }
 
     private static func ordinaryGravity(_ mode: String) -> CALayerContentsGravity {
-        switch LoomImagePlacement(mode) {
-        case .center: return .center
-        case .fill: return .resizeAspectFill
-        case .stretch: return .resize
+        switch mode {
+        case "center": return .center
+        case "fill", "aspectFill": return .resizeAspectFill
+        case "stretch", "resize": return .resize
         default: return .resizeAspect
         }
     }

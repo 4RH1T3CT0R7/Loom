@@ -3366,8 +3366,12 @@ extension Renderer {
     private static let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
 
     static func viewportRect(_ mode: String) -> CGRect? {
-        guard case let .viewport(rect) = LoomImagePlacement(mode) else { return nil }
-        return rect
+        guard mode.hasPrefix("viewport") else { return nil }
+        let fields = mode.dropFirst("viewport".count).split(whereSeparator: { $0.isWhitespace || $0 == "," })
+        guard fields.count == 4 else { return nil }
+        let values = fields.compactMap { Double($0) }.map { CGFloat($0) }
+        guard values.count == 4, values.allSatisfy({ $0.isFinite }), values[2] > 0, values[3] > 0 else { return nil }
+        return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
     }
 
     func noteViewportImage(_ e: Element, _ l: LoomLayer) {
