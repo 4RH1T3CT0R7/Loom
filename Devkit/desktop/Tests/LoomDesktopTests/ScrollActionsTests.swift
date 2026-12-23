@@ -460,4 +460,26 @@ final class ScrollActionsTests: XCTestCase {
         screen.frame(size, scale: 1, time: 1)
         XCTAssertEqual(list.scrollOffset.y, 200, accuracy: 1)
     }
+
+    func testAScrollInAClosedPageLandsBeforeThePageOpens() throws {
+        for (target, first) in [("\"row-30\", \"top\"", "row-30"), ("\"list\", \"bottom\"", "row-98")] {
+            for animated in [true, false] {
+                let screen = try open("""
+                state page = 0
+                Pager(selection: $page) {
+                    Rect()
+                    ScrollView { List(spacing: 0) { for i in range(100) key i { Rect().frame(height: i < 10 ? 24 : 50).id("row-\\(i)") } } }.id("list")
+                }
+                on go() { scroll.to(\(target), \(animated)) }
+                on turn() { page = 1 }
+                """)
+                for (step, action) in ["go", "turn", nil].enumerated() {
+                    if let action { XCTAssertTrue(screen.runtime.handle(action, [])) }
+                    screen.frame(size, scale: 1, time: Double(step + 1))
+                    let row = try XCTUnwrap(find(screen, first))
+                    XCTAssertEqual(screen.window(row).bounds(CGRect(origin: .zero, size: row.frame.size)).minY, 0, accuracy: 1, "\(target) animated: \(animated) in frame \(step)")
+                }
+            }
+        }
+    }
 }

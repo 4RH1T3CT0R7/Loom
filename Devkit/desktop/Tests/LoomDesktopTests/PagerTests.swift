@@ -311,4 +311,97 @@ final class PagerTests: XCTestCase {
         XCTAssertEqual(try offset(blocks: true, [page]), 30)
         XCTAssertEqual(try offset(blocks: true, [page, strip]), 60)
     }
+
+    private static let feed = """
+    state page = 0
+    state loaded = 0
+    state height = 50
+    on show(p) { page = p }
+    on grow() { height = 60 }
+    Pager(selection: $page) {
+        Rect()
+        ScrollView { List(spacing: 0) {
+            for i in range(100) key i { Media("\\(i)").fillWidth().frame(height: height).onAppear { loaded += 1 } }
+        } }.fillWidth().fillHeight()
+    }.fillWidth().fillHeight()
+    """
+
+    func testRowsOfAPageAreBuiltWhenThePageShows() throws {
+        for swipes in [false, true] {
+            let screen = try open(Self.feed)
+            func built() -> Int {
+                var count = 0
+                screen.runtime.root.forEachDescendant { if $0.kind == .media { count += 1 } }
+                return count
+            }
+            _ = painted(screen, after: 1)
+            XCTAssertEqual(built(), 0)
+            XCTAssertEqual(screen.runtime.value(of: "loaded"), .int(0))
+            if swipes {
+                screen.scroll(CGPoint(x: 100, y: 100), dx: -60, dy: 0, precise: true)
+                let shown = painted(screen, after: 0)
+                for row in 0..<4 { XCTAssertEqual(shown["\(row)"], 140, "row \(row)") }
+            } else {
+                screen.send("show", [.int(1)])
+                _ = painted(screen, after: 0)
+            }
+            XCTAssertEqual(built(), 7)
+            XCTAssertEqual(screen.runtime.value(of: "loaded"), .int(7))
+        }
+    }
+
+    func testAPageThatChangedWhileClosedOpensUpToDate() throws {
+        let screen = try open(Self.feed), wide = CGSize(width: 300, height: 200)
+        func rows(after seconds: Double) -> [String: CGRect] {
+            var rows: [String: CGRect] = [:]
+            screen.draw { name, canvas, rect in
+                rows[name] = canvas.t.bounds(rect)
+                return true
+            }
+            time += seconds
+            screen.frame(wide, scale: 1, time: time)
+            return rows
+        }
+        for page in [1, 0] {
+            screen.send("show", [.int(page)])
+            _ = painted(screen, after: 0)
+            _ = painted(screen, after: 1)
+        }
+        screen.send("grow")
+        XCTAssertEqual(rows(after: 0), [:])
+        screen.send("show", [.int(1)])
+        _ = rows(after: 0)
+        let shown = rows(after: 1)
+        for row in 0..<4 { XCTAssertEqual(shown["\(row)"], CGRect(x: 0, y: 60 * row, width: 300, height: 60)) }
+    }
+
+    func testAStripAtItsEndKeepsThePage() throws {
+        func strip(_ width: Int) -> String {
+            """
+            VStack(spacing: 0) {
+                ScrollView(.horizontal, wheel: "horizontal") { Rect().frame(width: \(width), height: 40) }.frame(width: 200, height: 40)
+                Spacer()
+            }.fillWidth().fillHeight()
+            """
+        }
+        let pager = "Pager(selection: $inner) { Rect(); Rect() }.fillWidth().fillHeight()"
+        let swipes: [(first: String, start: CGFloat, end: CGFloat, page: Int, offset: CGFloat)] = [
+            (strip(260), 20, 20, 0, 60), (strip(260), 120, 120, 1, 0), (strip(260), 120, 20, 1, 0), (strip(200), 20, 20, 1, 0), (pager, 20, 20, 1, 200)
+        ]
+        for (index, swipe) in swipes.enumerated() {
+            let screen = try open("""
+            state page = 0
+            state inner = 1
+            Pager(selection: $page) { \(swipe.first); Rect() }.fillWidth().fillHeight()
+            """)
+            let strip = try XCTUnwrap(screen.hit(CGPoint(x: 100, y: 20)) { $0.kind == .hscroll }?.element)
+            for step in 0..<10 {
+                screen.scroll(CGPoint(x: 100, y: step == 0 ? swipe.start : swipe.end), dx: -20, dy: 0, precise: true)
+                _ = painted(screen, after: 1.0 / 60)
+            }
+            _ = painted(screen, after: 5)
+            XCTAssertEqual(screen.runtime.value(of: "page"), .int(swipe.page), "swipe \(index)")
+            XCTAssertEqual(strip.scrollOffset.x, swipe.offset, "swipe \(index)")
+        }
+    }
 }
