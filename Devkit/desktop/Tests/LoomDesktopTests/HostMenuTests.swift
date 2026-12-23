@@ -408,16 +408,27 @@ final class HostMenuTests: HostMenuTestCase {
         XCTAssertEqual(delivered(), ["pick 0", "open"])
     }
 
-    func testAScreenReaderPicksARowThatAlsoHasASubmenuAndRevealsOneOutsideTheMenu() throws {
-        let screen = try open(page("map(range(40), i => [\"title\": \"Row \" + str(i), \"id\": i, \"items\": [\"Inner\"]])"))
+    func testAScreenReaderOpensOrPicksARowWithASubmenuAndRevealsOneOutsideTheMenu() throws {
+        let screen = try open("""
+        on picked(id) { emit("pick", id) }
+        on loadMore(target) { emit("more", target ?? "root") }
+        Rect().fillWidth().fillHeight().onMenu {
+            ui.menu("picked", map(range(40), i => ["title": "Row " + str(i), "id": i, "items": ["Inner"]]), "", ["more": "loadMore"])
+        }
+        """)
         click(screen, CGPoint(x: 40, y: 30), button: 1)
-        let level = try XCTUnwrap(screen.hostMenu?.levels.first)
-        func last() throws -> Access.Node { try XCTUnwrap(screen.accessNodes().last) }
+        let level = try XCTUnwrap(screen.hostMenu?.levels.first), first = try XCTUnwrap(screen.accessNodes().first)
+        func last() throws -> Access.Node { try XCTUnwrap(screen.accessNodes().last { $0.label != "Inner" }) }
+        XCTAssertTrue(first.allowed.contains(.menu))
+        screen.perform(first, .menu, value: .nan, text: "")
+        screen.perform(first, .reveal, value: .nan, text: "")
+        XCTAssertEqual(screen.accessNodes().filter(\.focused).map(\.label), ["Inner"])
         XCTAssertFalse(level.frame.intersects(try last().frame))
         screen.perform(try last(), .reveal, value: .nan, text: "")
+        XCTAssertEqual(screen.hostMenu?.levels.count, 1)
         XCTAssertTrue(level.frame.insetBy(dx: -1, dy: -1).contains(try last().frame))
         screen.perform(try last(), .press, value: .nan, text: "")
-        XCTAssertEqual(delivered(), ["open", "pick 39", "close"])
+        XCTAssertEqual(delivered(), ["more root", "pick 39"])
     }
 
     func testAnEmbeddedScreenShowsItsMenuOverTheWholeWindow() throws {

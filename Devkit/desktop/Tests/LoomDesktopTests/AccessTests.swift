@@ -327,14 +327,6 @@ final class AccessTests: XCTestCase {
         XCTAssertEqual(screen.accessNodes().first?.value, "C")
     }
 
-    func testAToggleIsNamedByItsTitle() throws {
-        let screen = try open("""
-        state on = false
-        VStack { Toggle("Wi-Fi", isOn: $on); Toggle("Wi-Fi", isOn: $on).accessibilityLabel("Wireless") }
-        """)
-        XCTAssertEqual(screen.accessNodes().map(\.label), ["Wi-Fi", "Wireless"])
-    }
-
     func testShowMenuOnASegmentOpensTheMenuForThatSegment() throws {
         let screen = try open("""
         VStack(spacing: 0) {

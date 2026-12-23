@@ -84,24 +84,27 @@ final class HostMenuRowsTests: HostMenuTestCase {
         on slid(id, v, final) { emit("slide", id, round(v * 100), final) }
         Rect().fillWidth().fillHeight().onMenu {
             ui.menu("picked", [
-                ["title": "Speed", "id": "rate", "slider": ["min": 0, "max": 2, "value": 1]],
+                ["title": "Speed", "id": "rate", "slider": ["min": 0, "max": 2, "value": 1, "icon": "menu_speed"]],
                 ["title": "1.0x", "follow": "x"],
+                ["title": "Volume", "id": "volume", "slider": ["value": 0.8]],
                 ["title": "Reactions", "header": true],
-                ["strip": [["id": "like", "media": "emoji:like"], ["media": "emoji:love"], ["id": "wow", "media": "emoji:wow"]]]
+                ["strip": [["id": "like", "label": "Like", "media": "emoji:like"], ["media": "emoji:love"], ["id": "wow", "media": "emoji:wow"]]]
             ], "", ["slide": "slid"])
         }
         """)
         click(screen, CGPoint(x: 40, y: 20), button: 1)
         func node(_ label: String) throws -> Access.Node { try XCTUnwrap(screen.accessNodes().first { $0.label == label }) }
         let nodes = screen.accessNodes()
-        XCTAssertEqual(nodes.map(\.label), ["Speed", "1.0x", "Reactions", "like", "wow"])
-        XCTAssertEqual(nodes.map(\.role), [.slider, .text, .text, .button, .button])
-        XCTAssertEqual(nodes.map(\.enabled), Array(repeating: true, count: 5))
-        XCTAssertEqual(Set(nodes.map(\.part)).count, 5)
+        XCTAssertEqual(nodes.map(\.label), ["Speed", "1.0x", "Volume", "Reactions", "Like", "wow"])
+        XCTAssertEqual(nodes.map(\.value), ["1.0x", "", "80%", "", "", ""])
+        XCTAssertEqual(nodes.map(\.role), [.slider, .text, .slider, .text, .button, .button])
+        XCTAssertEqual(nodes.map(\.enabled), Array(repeating: true, count: 6))
+        XCTAssertEqual(Set(nodes.map(\.part)).count, 6)
         XCTAssertEqual(nodes.first?.range?.value, 1)
         screen.perform(try node("Speed"), .increment, value: .nan, text: "")
         XCTAssertEqual(delivered(), ["slide rate 110 true"])
         XCTAssertEqual(try XCTUnwrap(try node("Speed").range).value, 1.1, accuracy: 0.001)
+        XCTAssertEqual(try node("Speed").value, "1.1x")
         XCTAssertNoThrow(try node("1.1x"))
         screen.perform(try node("Speed"), .edit, value: 9, text: "")
         screen.perform(try node("Speed"), .increment, value: .nan, text: "")

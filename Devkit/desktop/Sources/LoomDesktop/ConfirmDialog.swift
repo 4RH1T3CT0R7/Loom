@@ -199,7 +199,7 @@ extension Screen {
         painter.hostMenu?.finish(nil)
         settlePress()
         hideTooltips()
-        painter.menu = nil
+        closeEditMenus()
     }
 
     static func implementConfirm(in registry: LoomLibraries) {

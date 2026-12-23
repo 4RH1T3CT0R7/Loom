@@ -3138,10 +3138,12 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
         if !fieldsOnly, let field = painter.field, let e = field.element, !KeyEntry.holds(e) { edited(field) { $0.select(0..<$0.length) } }
     }
 
-    private var openPanel: AnyObject? { top.painter.hostMenu ?? painter.menu?.panel }
+    private var menuScreen: Screen? { painter.hostMenu != nil || painter.menu != nil ? self : nested.values.lazy.compactMap(\.menuScreen).first }
+
+    private var openPanel: AnyObject? { top.menuScreen.flatMap { $0.painter.hostMenu ?? $0.painter.menu?.panel } }
 
     func accessNodes() -> [Access.Node] {
-        if let nodes = painter.hostMenu?.accessNodes(for: self) ?? painter.menu?.accessNodes(for: self) { return nodes }
+        if let screen = menuScreen, let nodes = screen.painter.hostMenu?.accessNodes(for: screen) ?? screen.painter.menu?.accessNodes(for: screen) { return nodes }
         var nodes = Access(screen: self, type: type, field: painter.field, timeEntry: painter.timeEntry, texts: painter.texts, strings: environment.strings, place: { self.window($0).then(self.placement) },
                            embedded: { $0.kind == .media ? self.nested[Painter.source($0)] : nil }).nodes(runtime.root)
         if let focused {

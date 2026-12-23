@@ -882,6 +882,10 @@ final class FieldTests: XCTestCase {
         XCTAssertNil(child.openMenu)
         XCTAssertEqual(field.edit.selected, "one two")
         XCTAssertEqual(window.accessNodes().map(\.label), ["Note"])
+        window.down(try point(child, field, on: 1), button: 1, clicks: 1, modifiers: 0)
+        XCTAssertNotNil(child.openMenu)
+        window.confirm([.null, .string("Sure?")]) { _ in }
+        XCTAssertNil(child.openMenu)
     }
 
     func testWrappedFieldEdgesUseOriginalTextOffsets() throws {
