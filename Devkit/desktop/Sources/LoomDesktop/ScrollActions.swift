@@ -7,8 +7,8 @@ final class ScrollActions {
         weak var scroll: Element?
         weak var target: Element?
         let request: LoomScrollRequest
-        let from: CGFloat
-        let to: CGFloat
+        let displacement: CGFloat
+        var to: CGFloat
         let start: Double
     }
 
@@ -47,32 +47,35 @@ final class ScrollActions {
         for request in pending {
             guard let target = find(request.id, session, size),
                   !sequence(first: target, next: { $0.parent }).contains(where: { $0.style.hidden }),
-                  let (scroll, offset) = destination(request, target), offset.isFinite else { continue }
+                  let destination = request.destination(from: target), destination.offset.isFinite else { continue }
+            let scroll = destination.scroll
             screen.endGlide()
             cancel(scroll)
-            let current = position(scroll), end = clamp(scroll, offset)
+            let current = position(scroll), end = clamp(scroll, destination.offset)
             if request.animated && !screen.reducesMotion && !scroll.isPager && current != end {
-                motions[ObjectIdentifier(scroll)] = Motion(scroll: scroll, target: target, request: request, from: current, to: end, start: time)
+                motions[ObjectIdentifier(scroll)] = Motion(scroll: scroll, target: target, request: request,
+                                                           displacement: start(scroll, from: current, to: end, at: time) - end, to: end, start: time)
             } else {
                 move(screen, scroll, end)
                 settle(request, target, scroll, screen, session, size)
             }
         }
         var needsLayout = false
-        for (id, motion) in motions {
+        for (id, var motion) in motions {
             guard let scroll = motion.scroll, let target = motion.target,
                   target.style.id == motion.request.id, screen.fieldIsVisible(target) else {
                 motions[id] = nil
                 continue
             }
-            let t = screen.reducesMotion ? 1 : min(1, max(0, (time - motion.start) / 0.3))
-            let remaining = CGFloat((1 - t) * (1 - t) * (1 - t))
-            let end = revisedOffset(motion.request, target, scroll) ?? motion.to
-            move(screen, scroll, clamp(scroll, end + (motion.from - end) * remaining))
-            if t == 1 {
+            let curve = scroll.kind == .hscroll ? LoomSlideMotion.curve(over: LoomRevealMotion.duration) : LoomScrollNavigationPlan.spring(duration: LoomRevealMotion.duration)
+            let progress = screen.reducesMotion ? 1 : curve.progress(at: time - motion.start)
+            motion.to = revisedOffset(motion.request, target, scroll) ?? motion.to
+            move(screen, scroll, clamp(scroll, motion.to + motion.displacement * CGFloat(1 - progress)))
+            if progress == 1 {
                 motions[id] = nil
                 settle(motion.request, target, scroll, screen, session, size)
             } else {
+                motions[id] = motion
                 needsLayout = true
             }
         }
@@ -84,8 +87,8 @@ final class ScrollActions {
         switch request.target {
         case .offset, .by: return nil
         case .anchor, .reveal:
-            guard let (owner, offset) = destination(request, target), owner === scroll, offset.isFinite else { return nil }
-            return clamp(scroll, offset)
+            guard let destination = request.destination(from: target), destination.scroll === scroll, destination.offset.isFinite else { return nil }
+            return clamp(scroll, destination.offset)
         }
     }
 
@@ -116,6 +119,14 @@ final class ScrollActions {
         return match(row)
     }
 
+    private func start(_ scroll: Element, from current: CGFloat, to end: CGFloat, at time: Double) -> CGFloat {
+        guard scroll.kind == .scroll else { return current }
+        let plan = LoomScrollNavigationPlan.plan(oldOffset: current, presentedOffset: current, target: end, viewportHeight: scroll.frame.height,
+                                                 maxOffset: scroll.maxScrollOffset, replacing: false, contentPositionY: -current,
+                                                 duration: LoomRevealMotion.duration, now: time)
+        return -plan.startPosition(far: plan.far)
+    }
+
     private func position(_ e: Element) -> CGFloat {
         e.kind == .hscroll ? e.scrollOffset.x : e.scrollOffset.y
     }
@@ -128,40 +139,5 @@ final class ScrollActions {
         let step = ScrollStep(targetID: scroll.style.id, axis: scroll.kind == .hscroll ? .horizontal : .vertical,
                               newOffset: Double(value), consumed: Double(value - position(scroll)))
         screen.apply(step, to: scroll, fromAction: true)
-    }
-
-    private func destination(_ request: LoomScrollRequest, _ target: Element) -> (Element, CGFloat)? {
-        switch request.target {
-        case let .offset(value):
-            return target.kind.isScroll ? (target, target.leadingScrollOffset(value)) : nil
-        case let .by(delta):
-            guard target.kind.isScroll else { return nil }
-            let current = target.kind == .hscroll ? target.leadingScrollOffset(position(target)) : position(target)
-            return (target, target.leadingScrollOffset(current + delta))
-        case let .anchor(anchor, _) where target.kind.isScroll:
-            let end = LoomScrollTargeting.isEndAnchor(anchor)
-            let edge = end ? clamp(target, .greatestFiniteMagnitude) : 0
-            return (target, target.kind == .hscroll ? target.leadingScrollOffset(edge) : edge)
-        default: break
-        }
-        var frame = target.frame
-        var parent = target.layoutParent
-        while let scroll = parent {
-            frame = frame.offsetBy(dx: -scroll.scrollOffset.x, dy: -scroll.scrollOffset.y)
-            let viewport = CGRect(origin: .zero, size: scroll.frame.size)
-            if case let .reveal(gap) = request.target, scroll.kind == .scroll {
-                return LoomScrollTargeting.revealRowOffset(rowFrame: frame, viewportFrame: viewport, scrollOffsetY: scroll.scrollOffset.y,
-                    insetTop: scroll.contentInsetTop, insetBottom: scroll.contentInsetBottom, gap: gap).map { (scroll, $0) }
-            }
-            if case let .anchor(anchor, offset) = request.target, scroll.kind.isScroll {
-                return LoomScrollTargeting.elementTargetOffset(elementFrame: frame, viewportFrame: viewport,
-                    scrollOffset: scroll.scrollOffset, viewportSize: scroll.frame.size, insetTop: scroll.contentInsetTop,
-                    insetBottom: scroll.contentInsetBottom, horizontal: scroll.kind == .hscroll, rightToLeft: scroll.rightToLeft,
-                    isPager: scroll.isPager, anchor: anchor, offset: offset).map { (scroll, $0) }
-            }
-            frame = frame.offsetBy(dx: scroll.frame.minX, dy: scroll.frame.minY)
-            parent = scroll.layoutParent
-        }
-        return nil
     }
 }

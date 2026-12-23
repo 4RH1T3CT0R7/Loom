@@ -69,22 +69,8 @@ extension ScrollLayer {
     }
 
     func installFlight(from displacement: CGFloat, at begin: TimeInterval, duration: Double, timing: LoomTiming?, screenRate: Int, bottom: Bool, target: CGFloat) {
-        let a: CABasicAnimation
-        if let timing {
-            a = CABasicAnimation(keyPath: "position")
-            a.timingFunction = LoomCurve.timingFunction(timing)
-        } else {
-            let params = LoomScrollFlightTiming.criticalSpring(duration: duration)
-            let spring = CASpringAnimation(keyPath: "position")
-            spring.mass = params.mass
-            spring.stiffness = params.stiffness
-            spring.damping = params.damping
-            spring.initialVelocity = params.initialVelocity
-            a = spring
-        }
-        a.fromValue = NSValue(point: CGPoint(x: 0, y: displacement))
-        a.toValue = NSValue(point: .zero)
-        a.isAdditive = true
+        let curve = timing.map { LoomCurve.timed($0, duration: duration, delay: 0) } ?? LoomScrollNavigationPlan.spring(duration: duration)
+        let a = curve.animation(keyPath: "position", from: NSValue(point: CGPoint(x: 0, y: displacement)), to: NSValue(point: .zero), additive: true)
         a.beginTime = begin
         a.duration = duration
         a.request(CAAnimation.fastFrames(screenRate: screenRate))
@@ -201,11 +187,8 @@ extension ScrollLayer {
     }
 
     func installReveal(from p0: CGFloat, to target: CGFloat, near: Bool, offset: CGFloat, serial: Int, completion: @escaping () -> Void) {
-        let a = LoomRevealMotion.position(near: near)
         let displacement = LoomScrollFlightTiming.revealDisplacement(from: p0, target: target, scale: contentsScale)
-        a.fromValue = NSValue(point: CGPoint(x: 0, y: displacement))
-        a.toValue = NSValue(point: .zero)
-        a.isAdditive = true
+        let a = LoomRevealMotion.position(near: near).animation(keyPath: "position", from: NSValue(point: CGPoint(x: 0, y: displacement)), to: NSValue(point: .zero), additive: true)
         a.isRemovedOnCompletion = true
         a.delegate = LoomAnimationCompletion { [weak self] _ in
             guard let self, revealFrom != nil, !(content.animationKeys() ?? []).contains(where: { $0.hasPrefix(LoomRevealMotion.key) }) else { return }

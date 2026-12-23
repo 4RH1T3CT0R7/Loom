@@ -180,6 +180,58 @@ final class ScrollToTests: XCTestCase {
         XCTAssertEqual(last?.toValue as? CGFloat, -120)
     }
 
+    func testARevealSpringsNearbyAndEasesInFromAfarWithAFlash() throws {
+        func reveal(_ id: String) throws -> (target: CGFloat, motion: CABasicAnimation, flash: CASpringAnimation) {
+            let view = try make(chat)
+            let scroll = try XCTUnwrap(view.element(id: "s"))
+            let layer = try XCTUnwrap(scroll.renderObject as? ScrollLayer)
+            view.scroll(scroll, toOffset: 0, animated: false)
+            XCTAssertTrue(view.reveal(id: id))
+            let key = try XCTUnwrap(layer.content.animationKeys()?.first { $0.hasPrefix(LoomRevealMotion.key) })
+            let flash = try XCTUnwrap(layer.content.sublayers?.first { $0.name == LoomRevealMotion.flashName })
+            return (scroll.scrollOffset.y, try XCTUnwrap(layer.content.animation(forKey: key) as? CABasicAnimation),
+                    try XCTUnwrap(flash.animation(forKey: "opacity") as? CASpringAnimation))
+        }
+
+        let near = try reveal("r-20"), far = try reveal("r-200")
+        let spring = try XCTUnwrap(near.motion as? CASpringAnimation)
+        XCTAssertEqual([spring.mass, spring.stiffness, spring.damping, spring.initialVelocity], [3, 1000, 500, 0])
+        XCTAssertEqual(spring.duration, 0.5)
+        XCTAssertEqual(spring.speed, Float(0.5 / 0.35))
+        XCTAssertEqual((spring.fromValue as? NSValue)?.pointValue, CGPoint(x: 0, y: near.target))
+
+        XCTAssertFalse(far.motion is CASpringAnimation)
+        XCTAssertEqual(far.motion.duration, 0.35)
+        XCTAssertEqual(far.motion.timingFunction.map { String(describing: $0) }, String(describing: CAMediaTimingFunction(controlPoints: 0.5, Float(1 + 0.4 / 3), 1, 1)))
+        XCTAssertEqual((far.motion.fromValue as? NSValue)?.pointValue, CGPoint(x: 0, y: 600))
+
+        for (reveal, fillMode) in [(near, CAMediaTimingFillMode.forwards), (far, .both)] {
+            XCTAssertEqual((reveal.motion.toValue as? NSValue)?.pointValue, .zero)
+            XCTAssertTrue(reveal.motion.isAdditive)
+            XCTAssertEqual([reveal.flash.mass, reveal.flash.stiffness, reveal.flash.damping], [3, 1000, 500])
+            XCTAssertEqual(reveal.flash.duration, 0.5)
+            XCTAssertEqual(reveal.flash.speed, 1)
+            XCTAssertEqual(reveal.flash.fromValue as? Double, 0)
+            XCTAssertEqual(reveal.flash.toValue as? Double, 0.5)
+            XCTAssertTrue(reveal.flash.autoreverses)
+            XCTAssertEqual(reveal.flash.fillMode, fillMode)
+        }
+    }
+
+    func testAnAnimatedScrollSpringsForTheDurationOfAReveal() throws {
+        let view = try make(chat)
+        let scroll = try XCTUnwrap(view.element(id: "s"))
+        let layer = try XCTUnwrap(scroll.renderObject as? ScrollLayer)
+        view.scroll(scroll, toOffset: 0, animated: false)
+        view.scroll(scroll, toOffset: 300, animated: true)
+        let spring = try XCTUnwrap(layer.activeNavigation.flatMap { layer.content.animation(forKey: $0.key) } as? CASpringAnimation)
+        XCTAssertEqual([spring.mass, spring.initialVelocity, CGFloat(spring.speed)], [1, 0, 1])
+        XCTAssertEqual(spring.stiffness, pow(9.23 / 0.35, 2), accuracy: 1e-6)
+        XCTAssertEqual(spring.damping, 2 * 9.23 / 0.35, accuracy: 1e-6)
+        XCTAssertEqual(spring.duration, 0.35)
+        XCTAssertNil(spring.timingFunction)
+    }
+
     func testScrollToAViewInALoopInsideARowThatIsNotCreated() throws {
         let view = try make("""
         import scroll

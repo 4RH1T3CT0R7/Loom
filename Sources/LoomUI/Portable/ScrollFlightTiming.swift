@@ -2,26 +2,13 @@ import Foundation
 import LoomCore
 
 enum LoomScrollFlightTiming {
-    static let minSpringDuration: Double = 0.05
     static let counterKeyPruneThreshold = 32
     static let glidePinHoldDuration: TimeInterval = 3600
-
-    struct CriticalSpring: Equatable {
-        let mass: CGFloat
-        let stiffness: CGFloat
-        let damping: CGFloat
-        let initialVelocity: CGFloat
-    }
 
     struct GlideKeyframes: Equatable {
         let span: TimeInterval
         let offsets: [CGFloat]
         let keyTimes: [Double]
-    }
-
-    static func criticalSpring(duration: Double, settle: Double = LoomLayerScrolling.scrollSettle) -> CriticalSpring {
-        let w = settle / max(minSpringDuration, duration)
-        return CriticalSpring(mass: 1, stiffness: CGFloat(w * w), damping: CGFloat(2 * w), initialVelocity: 0)
     }
 
     static func glideKeyframes(_ track: LoomGlideTrack, hold: TimeInterval = LoomGlidePlan.hold) -> GlideKeyframes? {

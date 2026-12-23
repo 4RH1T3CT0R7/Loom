@@ -2,22 +2,6 @@ import XCTest
 @testable import LoomUI
 
 final class ScrollFlightTimingTests: XCTestCase {
-    func testCriticalSpringClampsMinimumDuration() {
-        let clamped = LoomScrollFlightTiming.criticalSpring(duration: 0.01)
-        let floor = LoomScrollFlightTiming.criticalSpring(duration: 0.05)
-        XCTAssertEqual(clamped, floor)
-        let w = LoomLayerScrolling.scrollSettle / 0.05
-        XCTAssertEqual(floor.mass, 1)
-        XCTAssertEqual(floor.initialVelocity, 0)
-        XCTAssertEqual(floor.stiffness, CGFloat(w * w), accuracy: 1e-4)
-        XCTAssertEqual(floor.damping, CGFloat(2 * w), accuracy: 1e-4)
-
-        let normal = LoomScrollFlightTiming.criticalSpring(duration: 0.4)
-        let wn = LoomLayerScrolling.scrollSettle / 0.4
-        XCTAssertEqual(normal.stiffness, CGFloat(wn * wn), accuracy: 1e-4)
-        XCTAssertEqual(normal.damping, CGFloat(2 * wn), accuracy: 1e-4)
-    }
-
     func testGlideKeyframesNormalizeTimesAndOffsets() throws {
         let empty = LoomGlideTrack(times: [], offsets: [], position: 0)
         XCTAssertNil(LoomScrollFlightTiming.glideKeyframes(empty))
