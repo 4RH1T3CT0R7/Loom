@@ -64,4 +64,21 @@ final class WheelTests: XCTestCase {
         screen.frame(size, scale: 1, time: 0.2)
         XCTAssertEqual(try XCTUnwrap(top), 30, accuracy: 0.001)
     }
+
+    func testOnScrollGetsLinesFromAWheelAndPointsFromATrackpad() throws {
+        let size = CGSize(width: 100, height: 100), point = CGPoint(x: 50, y: 50)
+        let document = try LoomCompiler.compile("""
+        Rect().frame(width: 100, height: 100).onScroll { emit("wheel", dx, dy, phase, precise) }
+        """)
+        let screen = try Screen(document: document, title: "", size: size, state: [:])
+        var events: [[String]] = []
+        screen.emitted = { _, args in
+            events.append(args.map(\.text))
+            return true
+        }
+        screen.frame(size, scale: 1, time: 0)
+        screen.scroll(point, dx: 40, dy: -120, precise: false)
+        screen.scroll(point, dx: 5, dy: -20, precise: true)
+        XCTAssertEqual(events, [["1", "-3", "", "false"], ["5", "-20", "changed", "true"]])
+    }
 }

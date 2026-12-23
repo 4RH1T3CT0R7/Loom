@@ -40,6 +40,8 @@ struct PageSwipe {
 }
 
 extension Screen {
+    private static let wheelLine = 40.0
+
     func liftScroll() -> Bool {
         if nested.values.contains(where: { $0.lift() }) { return true }
         let pages = Array(pageSwipes.keys), still = glideOwner != nil && reducesMotion
@@ -74,8 +76,9 @@ extension Screen {
 
     func performScroll(_ action: Int32, on e: Element, at local: CGPoint, dx: Double, dy: Double, precise: Bool, momentum: String = "") {
         painter.followsPointer = true
+        let line = precise ? 1 : Self.wheelLine
         runtime.perform(action: action, on: e, arguments: [
-            .double(e.rightToLeft ? -dx : dx), .double(dy), .string(momentum.isEmpty ? "changed" : ""), .bool(!momentum.isEmpty), .double(logicalX(local.x, in: e)), .double(Double(local.y)),
+            .double((e.rightToLeft ? -dx : dx) / line), .double(dy / line), .string(precise && momentum.isEmpty ? "changed" : ""), .bool(!momentum.isEmpty), .double(logicalX(local.x, in: e)), .double(Double(local.y)),
             .double(clock.now), .bool(precise), Self.modifiers(0), .bool(false), .string(momentum),
         ])
     }
