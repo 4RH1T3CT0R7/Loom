@@ -2,6 +2,10 @@
 
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
+use windows::Win32::{
+    Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender},
+    System::Com::{CLSCTX_ALL, CoCreateInstance},
+};
 
 #[link(name = "shell32")]
 unsafe extern "system" {
@@ -72,5 +76,13 @@ pub fn reveal(folder: &str, files: &[String]) -> bool {
         }
         CoTaskMemFree(folder_pidl);
         result >= 0
+    }
+}
+
+pub fn audible() -> windows::core::Result<bool> {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let volume: IAudioEndpointVolume = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+        Ok(!volume.GetMute()?.as_bool() && volume.GetMasterVolumeLevelScalar()? > 0.)
     }
 }

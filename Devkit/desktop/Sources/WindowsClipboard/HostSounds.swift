@@ -12,6 +12,8 @@ final class HostSounds: WindowsSoundHost {
         self.media = media
     }
 
+    func isAudible(_ output: PlatformSoundOutput) -> Bool { loom_sound_audible() }
+
     func beep() { loom_sound_beep() }
 
     func playSystemSound(fileURL: URL) -> Bool { makeSound(fileURL: fileURL, byReference: true)?.play() ?? false }

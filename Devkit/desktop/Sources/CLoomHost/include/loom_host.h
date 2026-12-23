@@ -143,6 +143,7 @@ bool loom_transport_show(LoomTransport state, uint32_t changes, const char *_Non
 void loom_transport_clear(void);
 LoomNetwork loom_network_state(void);
 void loom_network_observe(void (*_Nonnull changed)(void));
+bool loom_sound_audible(void);
 void loom_sound_beep(void);
 uint32_t loom_sound_play(LoomClipboardBytes bytes, float volume);
 void loom_sound_volume(uint32_t id, float volume);

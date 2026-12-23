@@ -17,7 +17,7 @@ use windows::{
     Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
     core::{HSTRING, Result},
 };
-use winsafe::{MessageBeep, co};
+use winsafe::{CoInitializeEx, MessageBeep, co};
 
 enum Step {
     Play(Vec<u8>, f32),
@@ -79,6 +79,12 @@ fn send(id: u32, step: Step) -> bool {
 }
 
 #[ffi_export]
+pub fn loom_sound_audible() -> bool {
+    let _apartment = CoInitializeEx(co::COINIT::MULTITHREADED);
+    loom_win32_shell::audible().unwrap_or(false)
+}
+
+#[ffi_export]
 pub fn loom_sound_beep() {
     let _ = MessageBeep(co::MBP::OK);
 }
@@ -115,6 +121,12 @@ mod tests {
         wave.extend(size.to_le_bytes());
         wave.resize(wave.len() + size as usize, 0);
         wave
+    }
+
+    #[test]
+    #[ignore = "needs an audio device"]
+    fn a_device_that_is_on_is_audible() {
+        assert!(loom_sound_audible());
     }
 
     #[test]
