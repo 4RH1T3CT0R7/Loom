@@ -45,6 +45,8 @@ final class PointerTilts {
         nodes = Set(document.nodes.indices.lazy.filter { document.nodes[$0].props.contains { $0.key == .pointerTransform } }.map(Int32.init))
     }
 
+    var isEmpty: Bool { nodes.isEmpty }
+
     func begin(at time: Double, reducesMotion: Bool) {
         guard !nodes.isEmpty else { return }
         bindings = bindings.filter { $0.value.paint == paint }
@@ -123,7 +125,7 @@ final class PointerTilts {
         var state = LoomPointerTransformState()
         if let pointer, !reference.style.hidden, !reference.style.disabled {
             let point = reference.layoutParent.map { Painter.content($0).inverse?.apply(pointer) } ?? pointer
-            if let point { state.aimNormalized(localPoint: point, frame: reference.frame) }
+            if let point = point.map({ CGPoint(x: $0.x, y: $0.y - PinnedRow.shift(of: reference)) }) { state.aimNormalized(localPoint: point, frame: reference.frame) }
         }
         targets[id] = state.target
         return state.target

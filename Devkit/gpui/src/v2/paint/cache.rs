@@ -66,8 +66,24 @@ impl FrameUse {
 pub(super) struct Layer {
     pub content: GpuTexture,
     pub mask: Option<GpuTexture>,
-    size: (u32, u32),
+    pub size: (u32, u32),
+    rounded: bool,
+    first: u64,
     usage: FrameUse,
+}
+
+struct SizedTarget {
+    exact: (u32, u32),
+    target: (u32, u32),
+    uses: u32,
+    last: u64,
+    changed: bool,
+}
+
+impl SizedTarget {
+    fn used_within(&self, frames: u64, now: u64) -> bool {
+        now.saturating_sub(self.last) <= frames
+    }
 }
 
 pub(super) const PAGE: u32 = crate::budget::PAGE;
@@ -77,7 +93,8 @@ pub(super) struct Page {
     pub level: u32,
     pub height: u32,
     owner: Option<usize>,
-    pub texture: GpuTexture,
+    pub texture: Option<GpuTexture>,
+    pub written: bool,
     pub scene: Scene,
     shelf: crate::budget::ScratchShelf,
 }
@@ -99,8 +116,9 @@ pub(in crate::v2) struct Cache {
     layer_seen: Map<Vec<u8>, (u64, u64)>,
     layers: Map<Vec<u8>, Layer>,
     layer_bytes: usize,
-    pool: Map<(u32, u32), Vec<(GpuTexture, u64)>>,
+    pool: Map<(u32, u32), Vec<(Option<GpuTexture>, u64)>>,
     large_sizes: Map<(u32, u32), (u64, u64)>,
+    sized: Vec<SizedTarget>,
     pool_bytes: usize,
     skipped_paints: u64,
     scratch_needed: u32,
@@ -117,6 +135,7 @@ pub(in crate::v2) struct Cache {
     /// Offscreen renders since creation, for tests.
     pub(in crate::v2) rasters: usize,
     pub(in crate::v2) blurs: usize,
+    pub(in crate::v2) targets: usize,
     tiles: Map<Vec<u8>, (Rc<Texture>, FrameUse)>,
     // Built paths by their commands, style, transform and clip. Entries own
     // their commands, so the address in a key cannot be reused while cached.
@@ -124,6 +143,8 @@ pub(in crate::v2) struct Cache {
     paths: Map<Vec<u8>, (Rc<[u8]>, Option<gpui::PaintedPath>, bool)>,
     #[cfg(has_paths)]
     path_key: Vec<u8>,
+    outlines: Map<Vec<u8>, (Rc<slice::Outline>, bool)>,
+    outline_key: Vec<u8>,
     pub(super) retained: Vec<Rc<Texture>>,
     pub(super) retained_texts: Vec<Rc<[Glyph]>>,
 }
@@ -134,15 +155,30 @@ const MAX_GRADIENT_PIXELS: usize = 256 * 256;
 const LAYER_BUDGET: usize = 256 * 1024 * 1024;
 const POOL_BUDGET: usize = 128 * 1024 * 1024;
 const POOL_IDLE_FRAMES: u64 = 2;
+const SIZED_IDLE_FRAMES: u64 = 6;
+const SETTLED_USES: u32 = 3;
+const STILL_FRAMES: u64 = 30;
 pub(super) const SPARE_SCENE_LIMIT: usize = 8;
 const TILE_LIMIT: usize = 256;
 #[cfg(has_paths)]
 const PATH_LIMIT: usize = 1024;
+const OUTLINE_LIMIT: usize = 1024;
 const RECYCLED_CAPACITY_LIMIT: usize = 256;
 const LOOKUP_KEY_CAPACITY_LIMIT: usize = 64 * 1024;
 
 fn texture_bytes((w, h): (u32, u32)) -> usize {
     w as usize * h as usize * 4
+}
+
+fn keep_exact(sized: &mut Vec<SizedTarget>, exact: (u32, u32), frame: u64) {
+    sized.retain(|known| known.exact != exact);
+    sized.push(SizedTarget {
+        exact,
+        target: exact,
+        uses: 1,
+        last: frame,
+        changed: false,
+    });
 }
 
 impl Cache {
@@ -158,11 +194,20 @@ impl Cache {
 
     #[cfg(test)]
     pub(in crate::v2) fn pooled_pages(&self, height: u32) -> usize {
-        self.pool.get(&(PAGE, height)).map_or(0, Vec::len)
+        self.pool.get(&(PAGE, height)).map_or(0, |entries| {
+            entries.len() - crate::budget::deferred_count(entries)
+        })
     }
 
     pub(in crate::v2) fn target_bytes(&self) -> (usize, usize) {
-        (self.layer_bytes, self.pool_bytes)
+        let deferred: usize =
+            crate::budget::scratch_reuse_heights(crate::budget::SHORT_PAGE_HEIGHT)
+                .filter_map(|height| {
+                    let entries = self.pool.get(&(PAGE, height))?;
+                    Some(crate::budget::deferred_count(entries) * texture_bytes((PAGE, height)))
+                })
+                .sum();
+        (self.layer_bytes, self.pool_bytes - deferred)
     }
 
     pub(in crate::v2) fn begin(&mut self, reset: bool) {
@@ -203,6 +248,7 @@ impl Cache {
             if size.0 == PAGE
                 && size.1 > keep
                 && size.1 == crate::budget::scratch_page_height(size.1)
+                && !self.sized.iter().any(|known| known.target == *size)
             {
                 freed += textures.len() * texture_bytes(*size);
                 false
@@ -234,6 +280,11 @@ impl Cache {
         for (_, layer) in self.layers.extract_if(|_, layer| !layer.usage.used) {
             freed_bytes += Self::layer_size(&layer);
             let size = layer.size;
+            let frame = self.frame;
+            let in_use = |known: &SizedTarget| known.target == size && known.last == frame;
+            if layer.rounded && !self.sized.iter().any(in_use) {
+                continue;
+            }
             for texture in [Some(layer.content), layer.mask].into_iter().flatten() {
                 self.recycled.push((size, texture));
             }
@@ -249,6 +300,10 @@ impl Cache {
         self.recycled = recycled;
         if self.lookup_key.capacity() > LOOKUP_KEY_CAPACITY_LIMIT {
             self.lookup_key.shrink_to(LOOKUP_KEY_CAPACITY_LIMIT);
+        }
+        if self.outline_key.capacity() > LOOKUP_KEY_CAPACITY_LIMIT {
+            self.outline_key.clear();
+            self.outline_key.shrink_to(LOOKUP_KEY_CAPACITY_LIMIT);
         }
         for layer in std::mem::take(&mut self.transient) {
             for texture in [Some(layer.content), layer.mask].into_iter().flatten() {
@@ -282,11 +337,14 @@ impl Cache {
                 });
             }
         }
+        self.outlines.retain(|_, (_, used)| std::mem::take(used));
         let frame = self.frame;
         self.fresh.retain(|_, (_, last)| *last == frame);
         self.layer_seen.retain(|_, (_, last)| *last == frame);
         self.large_sizes
             .retain(|_, (_, last)| frame.saturating_sub(*last) <= POOL_IDLE_FRAMES + 1);
+        self.sized
+            .retain(|known| known.used_within(SIZED_IDLE_FRAMES, frame));
         let mut scratch_needed = 0u32;
         for mut page in std::mem::take(&mut self.pages) {
             page.scene.clear();
@@ -297,7 +355,7 @@ impl Cache {
                 if page.height > fit {
                     continue;
                 }
-                self.give((PAGE, page.height), page.texture);
+                self.return_target((PAGE, page.height), page.texture);
             } else {
                 scratch_needed = scratch_needed.max(crate::budget::scratch_page_height(page.shelf.needed));
             }
@@ -347,21 +405,102 @@ impl Cache {
 
     /// Returns a render target to the pool once nothing draws it any more.
     pub(super) fn give(&mut self, size: (u32, u32), texture: GpuTexture) {
+        self.return_target(size, Some(texture));
+    }
+
+    fn return_target(&mut self, size: (u32, u32), texture: Option<GpuTexture>) {
         let bytes = texture_bytes(size);
         if self.pool_bytes + bytes <= POOL_BUDGET {
             self.pool_bytes += bytes;
-            self.pool
-                .entry(size)
-                .or_default()
-                .push((texture, self.frame));
+            crate::budget::return_target(self.pool.entry(size).or_default(), texture, self.frame);
+        }
+    }
+
+    pub(super) fn target_size(&mut self, exact: (u32, u32)) -> (u32, u32) {
+        let frame = self.frame;
+        if let Some(known) = self.sized.iter_mut().find(|known| known.exact == exact) {
+            known.uses += (known.last < frame) as u32;
+            known.last = frame;
+            let target = known.target;
+            if known.uses <= SETTLED_USES {
+                return target;
+            }
+            known.target = exact;
+            known.changed = false;
+            let in_use = |known: &SizedTarget| {
+                known.target == target && known.used_within(POOL_IDLE_FRAMES, frame)
+            };
+            if !self.sized.iter().any(in_use) {
+                self.drop_spares(target);
+            }
+            return exact;
+        }
+        let mut changed = false;
+        let mut keeps_changing = false;
+        for known in &self.sized {
+            if known.last < frame
+                && known.used_within(POOL_IDLE_FRAMES + 1, frame)
+                && crate::budget::changed_slightly(known.exact, exact)
+            {
+                changed = true;
+                keeps_changing |= known.changed;
+            }
+        }
+        let shared = (
+            crate::budget::changing_target_side(exact.0),
+            crate::budget::changing_target_side(exact.1),
+        );
+        let target = if keeps_changing && dimensions(shared.0, shared.1).is_ok() {
+            self.drop_left_targets(exact, shared);
+            shared
+        } else {
+            exact
+        };
+        self.sized.push(SizedTarget {
+            exact,
+            target,
+            uses: 1,
+            last: frame,
+            changed,
+        });
+        target
+    }
+
+    fn drop_left_targets(&mut self, exact: (u32, u32), target: (u32, u32)) {
+        let frame = self.frame;
+        let recent = |last: u64| last + 1 >= frame;
+        let beside = self.large_sizes.get(&target).is_some_and(|(_, last)| recent(*last));
+        for index in 0..self.sized.len() {
+            let known = &self.sized[index];
+            let left = known.target != target
+                && known.last < frame
+                && crate::budget::changed_slightly(known.exact, exact)
+                && self
+                    .large_sizes
+                    .get(&known.target)
+                    .is_some_and(|(_, last)| !beside || !recent(*last));
+            if left {
+                self.drop_spares(known.target);
+            }
+        }
+    }
+
+    fn drop_spares(&mut self, size: (u32, u32)) {
+        if let Some(spares) = self.pool.remove(&size) {
+            let freed = spares.len() * texture_bytes(size);
+            self.pool_bytes = self.pool_bytes.saturating_sub(freed);
         }
     }
 
     pub(super) fn take(&mut self, size: (u32, u32)) -> Option<GpuTexture> {
+        self.take_target(size, false).flatten()
+    }
+
+    fn take_target(&mut self, size: (u32, u32), defer: bool) -> Option<Option<GpuTexture>> {
         if size.0.max(size.1) > PAGE {
             self.large_sizes.entry(size).or_insert((self.frame, self.frame)).1 = self.frame;
         }
-        let (texture, _) = self.pool.get_mut(&size)?.pop()?;
+        let texture = crate::budget::take_target(self.pool.get_mut(&size)?, defer)?;
         self.pool_bytes -= texture_bytes(size);
         Some(texture)
     }
@@ -396,11 +535,15 @@ impl Cache {
             self.levels.resize_with(depth + 1, Default::default);
         }
         for index in self.levels[depth].recent.into_iter().flatten() {
-            let Some((x, y)) = self.pages[index].alloc(w, h) else {
+            let page = &mut self.pages[index];
+            let Some((x, y)) = page.alloc(w, h) else {
                 continue;
             };
-            if let Some(owner) = self.pages[index].owner {
-                let needed = self.pages[index].shelf.needed;
+            if !page.written {
+                return self.place(renderer, index, (x, y), w, h).map(Some);
+            }
+            if let Some(owner) = page.owner {
+                let needed = page.shelf.needed;
                 self.pages[owner].shelf.needed = self.pages[owner].shelf.needed.max(needed);
             }
             return Ok(Some((index, x, y)));
@@ -412,17 +555,15 @@ impl Cache {
             .map(|index| self.pages[index].owner.unwrap_or(index));
         let (height, texture) = if let Some(index) = owner {
             let page = &self.pages[index];
-            (page.height, Some(page.texture.clone()))
+            (page.height, page.texture.clone())
         } else {
+            let defer = self.levels[depth].has_gap(w, h);
             crate::budget::scratch_reuse_heights(needed)
-                .find_map(|height| Some((height, Some(self.take((PAGE, height))?))))
+                .find_map(|height| Some((height, self.take_target((PAGE, height), defer)?)))
                 .unwrap_or((needed, None))
         };
-        let texture = match texture {
-            Some(texture) => texture,
-            None => renderer.new_scene_texture(dimensions(PAGE, height)?)?,
-        };
         let mut page = Page {
+            written: false,
             level,
             height,
             owner,
@@ -430,17 +571,74 @@ impl Cache {
             scene: self.spare_scenes.pop().unwrap_or_default(),
             shelf: Default::default(),
         };
-        let (x, y) = page.alloc(w, h).context("scratch page overflow")?;
-        if let Some(owner) = page.owner {
-            self.pages[owner].shelf.needed = self.pages[owner].shelf.needed.max(page.shelf.needed);
+        let at = page.alloc(w, h).context("scratch page overflow")?;
+        let shelves = &mut self.levels[depth];
+        if let Some(index) = shelves.recent[1] {
+            let older = &self.pages[index];
+            if older.written
+                && crate::budget::scratch_page_height(older.shelf.needed) == older.height
+            {
+                shelves.remember(index, older.height, &older.shelf);
+            }
         }
-        self.levels[depth].add(self.pages.len(), height);
+        let index = self.pages.len();
+        shelves.add(index, height);
         self.pages.push(page);
-        Ok(Some((self.pages.len() - 1, x, y)))
+        self.place(renderer, index, at, w, h).map(Some)
     }
 
-    pub(super) fn layer_for_lookup(&mut self, bounds: [f32; 4], isolated: bool) -> Option<&Layer> {
+    fn place(
+        &mut self,
+        renderer: &mut MetalRenderer,
+        index: usize,
+        (x, y): (u32, u32),
+        w: u32,
+        h: u32,
+    ) -> Result<(usize, u32, u32)> {
+        let page = &self.pages[index];
+        let depth = page.level as usize;
+        let owner = page.owner.unwrap_or(index);
+        if owner != index {
+            let needed = page.shelf.needed;
+            self.pages[owner].shelf.needed = self.pages[owner].shelf.needed.max(needed);
+        }
+        if self.pages[index].texture.is_some() {
+            self.pages[index].written = true;
+            return Ok((index, x, y));
+        }
+        if self.pages[owner].texture.is_none() {
+            let level = &mut self.levels[depth];
+            if let Some(older) = level.take_gap(w, h) {
+                let page = &mut self.pages[older];
+                let (left, top) = page.alloc(w, h).context("scratch gap overflow")?;
+                level.remember(older, page.height, &page.shelf);
+                return Ok((older, left, top));
+            }
+            let page = &mut self.pages[owner];
+            self.targets += 1;
+            page.texture = Some(renderer.new_scene_texture(dimensions(PAGE, page.height)?)?);
+        }
+        if owner != index {
+            self.pages[index].texture = self.pages[owner].texture.clone();
+        }
+        self.pages[index].written = true;
+        Ok((index, x, y))
+    }
+
+    pub(super) fn layer_for_lookup(
+        &mut self,
+        exact: Option<(u32, u32)>,
+        bounds: [f32; 4],
+        isolated: bool,
+    ) -> Option<&Layer> {
         let layer = self.layers.get_mut(self.lookup_key.as_slice())?;
+        if let Some(exact) = exact
+            && layer.rounded
+            && self.frame - layer.first > STILL_FRAMES
+        {
+            keep_exact(&mut self.sized, exact, self.frame);
+            return None;
+        }
         layer
             .usage
             .draw(bounds, isolated, &mut self.gradient_damage);
@@ -457,6 +655,8 @@ impl Cache {
             content,
             mask,
             size,
+            rounded: false,
+            first: self.frame,
             usage: FrameUse::new(false),
         });
     }
@@ -467,6 +667,7 @@ impl Cache {
         &mut self,
         key: Vec<u8>,
         size: (u32, u32),
+        rounded: bool,
         content: GpuTexture,
         mask: Option<GpuTexture>,
         has_gradient: bool,
@@ -475,6 +676,8 @@ impl Cache {
             content,
             mask,
             size,
+            rounded,
+            first: self.frame,
             usage: FrameUse::new(has_gradient),
         };
         let bytes = Self::layer_size(&layer);
@@ -484,9 +687,38 @@ impl Cache {
         }
         self.layer_bytes += bytes;
         if let Some(old) = self.layers.insert(key, layer) {
-            self.transient.push(old);
-            self.layer_bytes -= Self::layer_size(self.transient.last().unwrap());
+            self.layer_bytes -= Self::layer_size(&old);
+            if !old.rounded {
+                self.transient.push(old);
+            }
         }
+    }
+
+    /// Returns the outline of a path that casts a shadow, found again only when
+    /// its commands, style, transform or blur change.
+    pub(super) fn outline(
+        &mut self,
+        item: &Record,
+        m: Transform,
+        reach: f32,
+        find: impl FnOnce() -> slice::Outline,
+    ) -> Rc<slice::Outline> {
+        let key = &mut self.outline_key;
+        key.clear();
+        for v in [m.sx, m.ky, m.kx, m.sy, m.tx, m.ty, reach] {
+            key.extend(v.to_le_bytes());
+        }
+        key.extend_from_slice(&item.p[16..]);
+        key.extend_from_slice(item.path.map_or(&[], |commands| commands));
+        if let Some((outline, used)) = self.outlines.get_mut(key.as_slice()) {
+            *used = true;
+            return outline.clone();
+        }
+        let outline = Rc::new(find());
+        if self.outlines.len() < OUTLINE_LIMIT {
+            self.outlines.insert(key.clone(), (outline.clone(), true));
+        }
+        outline
     }
 
     /// Returns the tiles of a path, built again only when its commands,
@@ -581,11 +813,20 @@ impl Cache {
     }
 }
 
-pub(super) fn write_key(out: &mut Vec<u8>, items: &[Record], parameters: &[f32]) {
+pub(super) fn write_key<'a>(
+    out: &mut Vec<u8>,
+    items: impl Iterator<Item = Record<'a>>,
+    parameters: &[f32],
+) {
     write_records_key(out, 0, items, parameters, true);
 }
 
-pub(super) fn write_source_key(out: &mut Vec<u8>, items: &[Record], scale: f32, source: Rect) {
+pub(super) fn write_source_key<'a>(
+    out: &mut Vec<u8>,
+    items: impl Iterator<Item = Record<'a>>,
+    scale: f32,
+    source: Rect,
+) {
     write_records_key(
         out,
         0,
@@ -601,9 +842,9 @@ pub(super) fn write_source_key(out: &mut Vec<u8>, items: &[Record], scale: f32, 
     );
 }
 
-pub(super) fn write_shadow_key(
+pub(super) fn write_shadow_key<'a>(
     out: &mut Vec<u8>,
-    items: &[Record],
+    items: impl Iterator<Item = Record<'a>>,
     scale: f32,
     sigma: f32,
     source: Rect,
@@ -639,10 +880,10 @@ pub(super) fn write_slices_key(out: &mut Vec<u8>, path: &[u8], sigma: f32, area:
     out.extend_from_slice(path);
 }
 
-fn write_records_key(
+fn write_records_key<'a>(
     out: &mut Vec<u8>,
     tag: u8,
-    items: &[Record],
+    items: impl Iterator<Item = Record<'a>>,
     parameters: &[f32],
     skip_outer_alpha: bool,
 ) {
@@ -651,12 +892,14 @@ fn write_records_key(
     for v in parameters {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    for (i, item) in items.iter().enumerate() {
-        out.extend_from_slice(&(item.op | (item.curve as u32) << 16).to_le_bytes());
+    for (i, item) in items.enumerate() {
+        let op = item.op | (item.curve as u32) << 16;
         if skip_outer_alpha && i == 0 && matches!(item.op, 9 | 72) {
+            out.extend_from_slice(&op.to_le_bytes());
             continue;
         }
-        out.extend_from_slice(&(item.p.len() as u32).to_le_bytes());
+        let header = u64::from(op) | (item.p.len() as u64) << 32;
+        out.extend_from_slice(&header.to_le_bytes());
         out.extend_from_slice(item.p);
     }
 }
@@ -664,21 +907,21 @@ fn write_records_key(
 #[cfg(test)]
 pub(super) fn key(items: &[Record], parameters: &[f32]) -> Vec<u8> {
     let mut out = Vec::new();
-    write_key(&mut out, items, parameters);
+    write_key(&mut out, items.iter().copied(), parameters);
     out
 }
 
 #[cfg(test)]
 pub(super) fn source_key(items: &[Record], scale: f32, source: Rect) -> Vec<u8> {
     let mut out = Vec::new();
-    write_source_key(&mut out, items, scale, source);
+    write_source_key(&mut out, items.iter().copied(), scale, source);
     out
 }
 
 #[cfg(test)]
 pub(super) fn shadow_key(items: &[Record], scale: f32, sigma: f32, source: Rect) -> Vec<u8> {
     let mut out = Vec::new();
-    write_shadow_key(&mut out, items, scale, sigma, source);
+    write_shadow_key(&mut out, items.iter().copied(), scale, sigma, source);
     out
 }
 
@@ -713,24 +956,87 @@ mod tests {
         let path_bytes = [9u8, 8, 7, 6, 5];
 
         let mut buf = vec![0xff; 128];
-        write_key(&mut buf, &items, &params);
+        write_key(&mut buf, items.iter().copied(), &params);
         assert_eq!(buf, key(&items, &params));
         assert_eq!(buf[0], 0);
 
-        write_key(&mut buf, &blend_items, &params);
+        write_key(&mut buf, blend_items.iter().copied(), &params);
         assert_eq!(buf, key(&blend_items, &params));
 
-        write_source_key(&mut buf, &items, 2.0, area);
+        write_source_key(&mut buf, items.iter().copied(), 2.0, area);
         assert_eq!(buf, source_key(&items, 2.0, area));
         assert_ne!(buf, key(&items, &[2.0, 4.0, 8.0, 64.0, 32.0]));
 
-        write_shadow_key(&mut buf, &items, 2.0, 3.25, area);
+        write_shadow_key(&mut buf, items.iter().copied(), 2.0, 3.25, area);
         assert_eq!(buf, shadow_key(&items, 2.0, 3.25, area));
         assert_eq!(buf[0], 1);
 
         write_slices_key(&mut buf, &path_bytes, 1.5, area);
         assert_eq!(buf, slices_key(&path_bytes, 1.5, area));
         assert_eq!(buf[0], 2);
+    }
+
+    #[test]
+    fn an_outline_is_found_once_while_it_is_drawn() {
+        let mut cache = Cache::default();
+        let (style, faded) = ([7u8; 40], [8u8; 40]);
+        let [commands, copied, longer]: [Rc<[u8]>; 3] = [56, 56, 84].map(|size| vec![1; size].into());
+        let item = |p, path| Record {
+            path: Some(path),
+            ..Record::leaf(6, p)
+        };
+        let scale = Transform::from_scale;
+        let mut found = 0;
+        let mut look = |cache: &mut Cache, item: Record, m: Transform, reach: f32| {
+            cache.outline(&item, m, reach, || {
+                found += 1;
+                slice::Outline {
+                    bounds: rect(found as f32, 0., 1., 1.),
+                    slices: None,
+                }
+            });
+            found
+        };
+        assert_eq!(look(&mut cache, item(&style, &commands), scale(2., 2.), 8.), 1);
+        assert_eq!(look(&mut cache, item(&style, &copied), scale(2., 2.), 8.), 1);
+        assert_eq!(look(&mut cache, item(&style, &commands), scale(1., 1.), 8.), 2);
+        assert_eq!(look(&mut cache, item(&style, &commands), scale(2., 2.), 9.), 3);
+        assert_eq!(look(&mut cache, item(&faded, &commands), scale(2., 2.), 8.), 4);
+        assert_eq!(look(&mut cache, item(&style, &longer), scale(2., 2.), 8.), 5);
+        cache.finish();
+        assert_eq!(look(&mut cache, item(&style, &commands), scale(2., 2.), 8.), 5);
+        cache.finish();
+        assert_eq!(cache.outlines.len(), 1);
+        cache.finish();
+        assert_eq!(look(&mut cache, item(&style, &commands), scale(2., 2.), 8.), 6);
+    }
+
+    #[test]
+    fn list_keys_use_local_offsets_and_match_inline_records() {
+        let mut list = List::default();
+        let opacity = 0.25f32.to_le_bytes();
+        let mut quad = [0u8; 76];
+        quad[72..].copy_from_slice(&1u32.to_le_bytes());
+        list.push(9, &[0; 12], None, None, None, None).unwrap();
+        let mut alpha = [0u8; 12];
+        alpha[8..].copy_from_slice(&opacity);
+        list.push(9, &alpha, None, None, None, None).unwrap();
+        list.push(3, &quad, Some(CornerCurve::Continuous), None, None, None).unwrap();
+        list.push(10, &[0; 8], None, None, None, None).unwrap();
+        let items = Records::List(&list);
+        let expected = [
+            Record::leaf(9, &opacity),
+            Record { curve: CornerCurve::Continuous, ..Record::leaf(3, &quad[8..72]) },
+            Record::leaf(10, &[]),
+        ];
+        let source = rect(4., 8., 64., 32.);
+        let mut out = Vec::new();
+        write_key(&mut out, items.iter(1..4), &[2.]);
+        assert_eq!(out, key(&expected, &[2.]));
+        write_source_key(&mut out, items.iter(1..4), 2., source);
+        assert_eq!(out, source_key(&expected, 2., source));
+        write_shadow_key(&mut out, items.iter(1..4), 2., 1.5, source);
+        assert_eq!(out, shadow_key(&expected, 2., 1.5, source));
     }
 
     #[test]
@@ -741,18 +1047,18 @@ mod tests {
         let area = rect(0.0, 0.0, 20.0, 20.0);
 
         cache.frame = 1;
-        write_source_key(&mut cache.lookup_key, &parent, 1.0, area);
+        write_source_key(&mut cache.lookup_key, parent.iter().copied(), 1.0, area);
         assert!(!cache.lookup_layer_stable());
         assert!(!cache.lookup_layer_stable());
 
         let owned_parent = cache.lookup_key.clone();
-        write_source_key(&mut cache.lookup_key, &child, 1.0, area);
+        write_source_key(&mut cache.lookup_key, child.iter().copied(), 1.0, area);
         assert_ne!(owned_parent, cache.lookup_key);
         assert_eq!(owned_parent, source_key(&parent, 1.0, area));
         assert!(!cache.lookup_layer_stable());
 
         cache.frame = 2;
-        write_source_key(&mut cache.lookup_key, &parent, 1.0, area);
+        write_source_key(&mut cache.lookup_key, parent.iter().copied(), 1.0, area);
         assert!(cache.lookup_layer_stable());
     }
 }

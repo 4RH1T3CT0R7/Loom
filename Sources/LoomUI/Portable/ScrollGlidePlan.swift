@@ -12,7 +12,7 @@ public enum LoomLayerScrolling {
     static let lineScroll: CGFloat = 24
     static let stripLineScroll: CGFloat = 12
     static let liveEndDelay: Double = 0.05
-    static let scrollSettle: Double = 9.23
+    static let scrollSettle = LoomScrollNavigationPlan.settle
     static let logsMomentum = ProcessInfo.processInfo.environment["LOOM_MOMENTUM_LOG"] == "1"
     public static var glideLookahead: CGFloat = 0.25
     static var projectionInterval: TimeInterval { max(1.0 / 60, glideLookahead.isFinite ? glideLookahead : 0.25) }
@@ -32,10 +32,6 @@ extension Element {
         if y < 0 { return y }
         let maxY = maxScrollOffset
         return y > maxY ? y - maxY : 0
-    }
-
-    var pageDistance: CGFloat {
-        max(1, frame.height - contentInsetTop - contentInsetBottom - 24)
     }
 
     func scrollOffset(turning page: LoomScrollPage) -> CGFloat? {

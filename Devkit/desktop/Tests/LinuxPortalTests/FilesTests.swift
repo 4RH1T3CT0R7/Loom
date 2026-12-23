@@ -59,6 +59,29 @@ final class FilesTests: XCTestCase {
         for name in ["file", "file.unknown", "pdf", ""] { XCTAssertNil(types.type(forFileName: name), name) }
     }
 
+    func testFileTypesIgnoreLowerPriorityGlobsOnlyForTheOverriddenType() throws {
+        try write("50:text/x-diff:*.local", to: "user/mime/globs2")
+        try write("""
+        0:text/x-diff:__NOGLOBS__
+        50:text/x-diff:*.diff
+        0:text/x-old:__NOGLOBS__
+        """, to: "site/mime/globs2")
+        try write("""
+        50:text/x-diff:*.patch
+        50:text/x-diff:PATCH:cs
+        50:text/x-diff:patch-*
+        50:text/x-old:*.old
+        40:text/plain:*.old
+        """, to: "system/mime/globs2")
+        let types = HostFileTypes(databases: ["user", "site", "system"].map { root.path + "/" + $0 })
+        XCTAssertEqual(types.type(forFileName: "change.local"), "text/x-diff")
+        XCTAssertEqual(types.type(forFileName: "change.diff"), "text/x-diff")
+        XCTAssertNil(types.type(forFileName: "change.patch"))
+        XCTAssertNil(types.type(forFileName: "PATCH"))
+        XCTAssertNil(types.type(forFileName: "patch-1"))
+        XCTAssertEqual(types.type(forFileName: "notes.old"), "text/plain")
+    }
+
     func testFileTypesRankCaseSensitiveAndInsensitiveMatchesTogether() throws {
         try write("""
         55:text/plain:*.txt
@@ -148,7 +171,11 @@ final class FilesTests: XCTestCase {
         let workspace = Platform.current.workspace
         let icon = try XCTUnwrap(workspace.iconImage(forFile: file.path, pixelSize: CGSize(width: 32, height: 32)))
         XCTAssertEqual([icon.width, icon.height], [32, 32])
-        for _ in 0..<2 {
+        let wake = HostMainQueue.wake
+        defer { HostMainQueue.wake = wake }
+        var wakes = 0
+        HostMainQueue.wake = { wakes += 1 }
+        for count in 1...2 {
             let answered = expectation(description: "thumbnail")
             workspace.thumbnail(for: file, size: CGSize(width: 64, height: 64), scale: 2) { image in
                 XCTAssertTrue(Thread.isMainThread)
@@ -157,6 +184,13 @@ final class FilesTests: XCTestCase {
                 answered.fulfill()
             }
             wait(for: [answered], timeout: 5)
+            XCTAssertEqual(wakes, count)
         }
+        let previews = try XCTUnwrap(Platform.current.filePreviews)
+        let closed = ["first", "second"].map { expectation(description: $0) }
+        for closed in closed {
+            previews.show { PlatformFilePreview(file: file, title: "Report", closed: { closed.fulfill() }) }
+        }
+        wait(for: closed, timeout: 5, enforceOrder: true)
     }
 }

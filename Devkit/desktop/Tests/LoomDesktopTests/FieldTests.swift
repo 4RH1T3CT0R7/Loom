@@ -50,6 +50,10 @@ final class FieldTests: XCTestCase {
             screen.frame(size, scale: 1, time: 0)
             screen.paste("one\r\ntwo\n\nthree\n")
             XCTAssertEqual(screen.painter.field?.edit.text, expected)
+            let field = try XCTUnwrap(screen.painter.field)
+            field.edit.select(0..<field.edit.text.utf16.count)
+            screen.edit(4, session: field.session, range: nil, text: "one\r\ntwo\n\nthree\n", selected: nil)
+            XCTAssertEqual(field.edit.text, expected)
         }
     }
 
@@ -628,6 +632,187 @@ final class FieldTests: XCTestCase {
             screen.up(end, button: 0, clicks: 2, modifiers: 0)
             screen.move(start, held: false)
             XCTAssertEqual(field.edit.selected, selected)
+        }
+    }
+
+    func testADoubleClickSelectsTheWordUnderThePointerInBothDirections() throws {
+        for words in [["one", "two"], ["שלום", "עולם"], ["שלום", "abc", "עולם"], ["one", "שלום", "two"]] {
+            let (screen, field) = try noteScreen(words.joined(separator: " "))
+            let e = try XCTUnwrap(field.element), origin = screen.window(e).bounds(CGRect(origin: .zero, size: e.frame.size)).origin
+            var letter = 0
+            for word in words {
+                for _ in word {
+                    let rect = try XCTUnwrap(FieldLayout(e, screen.type, field: field, texts: screen.painter.texts).rects(letter..<letter + 1).first)
+                    for part in [0.1, 0.4, 0.6, 0.9] {
+                        let p = CGPoint(x: origin.x + rect.minX + rect.width * part, y: origin.y + rect.midY)
+                        screen.down(p, button: 0, clicks: 2, modifiers: 0)
+                        screen.up(p, button: 0, clicks: 2, modifiers: 0)
+                        XCTAssertEqual(field.edit.selected, word, "letter \(letter) at \(part)")
+                    }
+                    letter += 1
+                }
+                letter += 1
+            }
+        }
+    }
+
+    func testUndoTakesBackTypingAndDeletingInOneStep() throws {
+        let (screen, field) = try noteScreen("", ".lineLimit(4)")
+        func type(_ text: String) { for letter in text { screen.edit(0, session: field.session, range: nil, text: String(letter), selected: nil) } }
+        func press(_ keys: String...) { for key in keys { screen.key(key, modifiers: 0) } }
+        func undo() -> String {
+            screen.key("z", modifiers: 16)
+            return field.edit.text
+        }
+        type("hello")
+        press("enter")
+        type("you")
+        XCTAssertEqual(undo(), "")
+        screen.key("z", modifiers: 17)
+        XCTAssertEqual(field.edit.text, "hello\nyou")
+        type("ng")
+        press("left", "right")
+        type("er")
+        screen.edit(4, session: field.session, range: nil, text: "!!", selected: nil)
+        type("ok")
+        press("backspace", "backspace", "backspace")
+        XCTAssertEqual(field.edit.text, "hello\nyounger!")
+        for text in ["hello\nyounger!!ok", "hello\nyounger!!", "hello\nyounger", "hello\nyoung", "hello\nyou", ""] { XCTAssertEqual(undo(), text) }
+        type(String(repeating: "a", count: 300))
+        XCTAssertEqual(undo(), "")
+        type("a")
+        screen.key("enter", modifiers: 1)
+        type("b")
+        XCTAssertEqual(field.edit.text, "a\nb")
+        XCTAssertEqual(undo(), "")
+        type("abcd")
+        screen.key("home", modifiers: 0)
+        press("delete", "delete")
+        XCTAssertEqual(field.edit.text, "cd")
+        XCTAssertEqual(undo(), "abcd")
+        screen.key("a", modifiers: 16)
+        type("xy")
+        XCTAssertEqual(undo(), "abcd")
+        XCTAssertEqual(field.edit.selected, "abcd")
+    }
+
+    func testATripleClickSelectsTheParagraph() throws {
+        let (screen, field) = try noteScreen("one two\\nthree four\\nfive six", ".lineLimit(5)")
+        let start = try point(screen, field, on: 10)
+        for clicks in 1...3 {
+            screen.down(start, button: 0, clicks: clicks, modifiers: 0)
+            if clicks < 3 { screen.up(start, button: 0, clicks: clicks, modifiers: 0) }
+        }
+        XCTAssertEqual(field.edit.selected, "three four\n")
+        screen.move(try point(screen, field, on: 21), held: true)
+        XCTAssertEqual(field.edit.selected, "three four\nfive six")
+        screen.move(try point(screen, field, on: 2), held: true)
+        XCTAssertEqual(field.edit.selected, "one two\nthree four\n")
+        XCTAssertEqual(field.edit.caret, 0)
+    }
+
+    func testATripleClickSelectsAllOfOneLineAndOfAPassword() throws {
+        for (note, options) in [("one two three", ""), ("one\\ntwo", ""), ("one two three", ".secure()"), ("one\\ntwo", ".secure().lineLimit(5)")] {
+            let (screen, field) = try noteScreen(note, options)
+            let start = try point(screen, field, on: 1)
+            for clicks in 1...3 { screen.down(start, button: 0, clicks: clicks, modifiers: 0) }
+            XCTAssertEqual(field.edit.selection, 0..<field.edit.length, options)
+        }
+    }
+
+    func testAFieldKeepsScrollingWhileThePointerRestsOutsideIt() throws {
+        let size = CGSize(width: 300, height: 400)
+        for (note, options, offset) in [((1...40).map(String.init).joined(separator: "\\n"), ".lineLimit(4)", CGPoint(x: 0, y: 20)),
+                                        (String(repeating: "long line ", count: 40), "", CGPoint(x: 12, y: 0))] {
+            let (screen, field) = try noteScreen(note, options)
+            screen.clock.uptime = { 0 }
+            screen.key("home", modifiers: 16)
+            screen.frame(size, scale: 1, time: 0)
+            let e = try XCTUnwrap(field.element), frame = screen.window(e).bounds(CGRect(origin: .zero, size: e.frame.size))
+            let start = try point(screen, field, on: 1)
+            let outside = CGPoint(x: offset.x > 0 ? frame.maxX + offset.x : start.x, y: offset.y > 0 ? frame.maxY + offset.y : start.y)
+            func scrolled() -> Double { field.scroll + field.shift }
+            func caret() -> CGRect { FieldLayout(e, screen.type, field: field, texts: screen.painter.texts).caret(field.edit.caret) }
+            let box = CGRect(origin: .zero, size: e.frame.size)
+            screen.down(start, button: 0, clicks: 1, modifiers: 0)
+            screen.move(outside, held: true)
+            var last = scrolled(), selected = field.edit.selection.count
+            XCTAssertGreaterThan(last, 0)
+            for step in 1...4 {
+                screen.frame(size, scale: 1, time: Double(step) * 0.06)
+                XCTAssertGreaterThan(scrolled(), last, options)
+                XCTAssertGreaterThan(field.edit.selection.count, selected, options)
+                (last, selected) = (scrolled(), field.edit.selection.count)
+            }
+            screen.move(start, held: true)
+            last = scrolled()
+            screen.frame(size, scale: 1, time: 0.4)
+            XCTAssertEqual(scrolled(), last, options)
+            screen.move(CGPoint(x: offset.x > 0 ? frame.maxX - 12 : start.x, y: offset.y > 0 ? frame.maxY - 2 : start.y), held: true)
+            XCTAssertTrue(box.contains(caret()), options)
+            last = scrolled()
+            screen.frame(size, scale: 1, time: 0.5)
+            XCTAssertEqual(scrolled(), last, options)
+            screen.key("home", modifiers: 16)
+            screen.move(CGPoint(x: outside.x + offset.x * 8, y: outside.y + offset.y * 8), held: true)
+            XCTAssertTrue(box.intersects(caret()), options)
+            last = scrolled()
+            screen.frame(size, scale: 1, time: 0.56)
+            XCTAssertGreaterThan(scrolled(), last, options)
+            XCTAssertLessThan(scrolled(), last + 50, options)
+            screen.up(outside, button: 0, clicks: 1, modifiers: 0)
+            last = scrolled()
+            screen.frame(size, scale: 1, time: 0.7)
+            XCTAssertEqual(scrolled(), last, options)
+        }
+    }
+
+    func testDraggingPastTheEdgeReachesTheEndOfALineOfTwoDirections() throws {
+        for (note, from, to) in [("שלום abc", 286, -12), ("abc שלום", 11, 312)] {
+            for options in ["", ".lineLimit(4)"] {
+                let (screen, field) = try noteScreen(note, options)
+                let caret = try XCTUnwrap(screen.caret(field.session, 0..<0))
+                screen.down(CGPoint(x: CGFloat(from), y: caret.midY), button: 0, clicks: 1, modifiers: 0)
+                XCTAssertEqual(field.edit.caret, 0, note + options)
+                screen.move(CGPoint(x: CGFloat(to), y: caret.midY), held: true)
+                XCTAssertEqual(field.edit.selected, note, options)
+                screen.up(CGPoint(x: CGFloat(to), y: caret.midY), button: 0, clicks: 1, modifiers: 0)
+            }
+        }
+    }
+
+    func testARightToLeftFieldScrollsTowardThePointerAndStopsAtItsStart() throws {
+        let size = CGSize(width: 300, height: 400)
+        for note in [String(repeating: "שלום עולם ", count: 30), String(repeating: "שלום abc עולם 123 def ", count: 14), String(repeating: "שלום abc ", count: 34) + "def"] {
+            let (screen, field) = try noteScreen(note)
+            screen.clock.uptime = { 0 }
+            var time = 0.0
+            func path(_ key: String, _ x: CGFloat) throws -> [Double] {
+                screen.key(key, modifiers: 16)
+                screen.frame(size, scale: 1, time: time)
+                let caret = try XCTUnwrap(screen.caret(field.session, field.edit.caret..<field.edit.caret))
+                screen.down(CGPoint(x: min(max(caret.midX, 14), 286), y: caret.midY), button: 0, clicks: 1, modifiers: 0)
+                screen.move(CGPoint(x: x, y: caret.midY), held: true)
+                var path = [field.shift]
+                for _ in 0..<200 {
+                    time += 0.06
+                    screen.frame(size, scale: 1, time: time)
+                    path.append(field.shift)
+                }
+                screen.up(CGPoint(x: x, y: caret.midY), button: 0, clicks: 1, modifiers: 0)
+                return path
+            }
+            let left = try path("home", -12), start = try XCTUnwrap(left.first)
+            XCTAssertGreaterThan(start, 1000)
+            XCTAssertEqual(left, left.sorted(by: >))
+            XCTAssertEqual(left.last, 0)
+            XCTAssertEqual(field.edit.selection.upperBound, field.edit.length)
+            let right = try path("end", 312)
+            XCTAssertEqual(right, right.sorted())
+            XCTAssertEqual(try XCTUnwrap(right.last), start, accuracy: 30)
+            XCTAssertEqual(field.edit.selection.lowerBound, 0)
+            XCTAssertEqual(Set(try path("home", 312)).count, 1)
+            XCTAssertLessThan(field.edit.selection.upperBound, 3)
         }
     }
 

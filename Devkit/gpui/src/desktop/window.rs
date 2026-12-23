@@ -33,6 +33,7 @@ struct Pending {
     paste: bool,
     paste_selection: bool,
     wake: Option<f64>,
+    pace: Option<f64>,
     copy: Option<String>,
     selection: Option<String>,
     url: Option<String>,
@@ -46,6 +47,8 @@ struct Signals {
 }
 
 static SIGNALS: Mutex<Signals> = Mutex::new(Signals { waiting: false, send: None });
+
+const EARLY: f64 = 0.004;
 
 #[derive(Clone, Copy)]
 enum GlideFrame {
@@ -73,6 +76,15 @@ thread_local! {
     static NEXT: RefCell<Option<Shown>> = const { RefCell::new(None) };
     static STAGING: Cell<bool> = const { Cell::new(false) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
+    static STAGED_AT: Cell<f64> = const { Cell::new(0.) };
+    static PACED: Cell<Option<f64>> = const { Cell::new(None) };
+    static FOLLOWING: Cell<bool> = const { Cell::new(false) };
+    #[cfg(feature = "capture")]
+    static TICK: Cell<Option<extern "C" fn() -> f64>> = const { Cell::new(None) };
+    #[cfg(feature = "capture")]
+    static TICK_TIME: Cell<Option<f64>> = const { Cell::new(None) };
+    #[cfg(feature = "capture")]
+    static DUE: Cell<Option<f64>> = const { Cell::new(None) };
     #[cfg(feature = "capture")]
     static QUEUE: RefCell<Vec<Step>> = RefCell::default();
 }
@@ -95,8 +107,13 @@ fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Opt
     ACTIVE.set(window.is_window_active());
     let drawn = surface::measure(w, h);
     if drawn {
-        access::begin(window, now());
-        hooks(|hooks| (hooks.frame)(w, h, window.scale_factor(), now()));
+        let time = now();
+        STAGED_AT.set(time);
+        PACED.set(None);
+        #[cfg(feature = "capture")]
+        DUE.set(None);
+        access::begin(window, time);
+        hooks(|hooks| (hooks.frame)(w, h, window.scale_factor(), time));
         stage::sweep(cx, window);
     }
     let scene = stage::end();
@@ -104,6 +121,12 @@ fn stage_frame(bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Opt
 }
 
 fn request_frame(window: &mut Window) {
+    #[cfg(feature = "capture")]
+    DUE.set(Some(f64::MIN));
+    queue_frame(window);
+}
+
+fn queue_frame(window: &mut Window) {
     if SHOWN.with_borrow(Option::is_none) {
         window.refresh();
     } else if !STAGING.replace(true) {
@@ -114,7 +137,34 @@ fn request_frame(window: &mut Window) {
     }
 }
 
+fn follow(window: &mut Window) {
+    if !FOLLOWING.replace(true) {
+        window.on_next_frame(|window, cx| {
+            FOLLOWING.set(false);
+            match PACED.get() {
+                Some(due) if now() < due => follow(window),
+                Some(_) if !STAGING.get() && surface::request_redraw() => advance(window, cx),
+                _ => {}
+            }
+        });
+    }
+}
+
+#[cfg(feature = "capture")]
+fn idles() -> bool {
+    let Some(tick) = TICK.get() else { return false };
+    let time = tick();
+    TICK_TIME.set(Some(time));
+    let asked = PENDING.with_borrow_mut(|p| std::mem::take(&mut p.redraw));
+    !asked && DUE.get().is_none_or(|due| time < due)
+}
+
 fn advance(window: &mut Window, cx: &mut App) {
+    #[cfg(feature = "capture")]
+    if idles() {
+        surface::unchanged();
+        return settle(window, cx);
+    }
     let Some(shown) = SHOWN.with_borrow(Option::clone)
         .filter(|s| s.window == window.window_handle() && s.scale == window.scale_factor())
     else {
@@ -140,6 +190,14 @@ pub fn forget() {
     SHOWN.set(None);
     NEXT.set(None);
     STAGING.set(false);
+    PACED.set(None);
+    FOLLOWING.set(false);
+    #[cfg(feature = "capture")]
+    {
+        TICK.set(None);
+        TICK_TIME.set(None);
+        DUE.set(None);
+    }
 }
 
 #[cfg(feature = "capture")]
@@ -151,6 +209,10 @@ enum Step {
 fn now() -> f64 {
     #[cfg(test)]
     if let Some(time) = TEST_TIME.get() {
+        return time;
+    }
+    #[cfg(feature = "capture")]
+    if let Some(time) = TICK_TIME.get() {
         return time;
     }
     START.with(|s| s.elapsed().as_secs_f64())
@@ -240,7 +302,19 @@ pub fn settle(window: &mut Window, cx: &mut App) {
     if pending.redraw && surface::request_redraw() {
         request_frame(window);
     }
-    let Some(delay) = pending.wake.into_iter().chain(access::next_update(now())).reduce(f64::min) else { return };
+    let delay = pending.wake.into_iter().chain(access::next_update(now())).reduce(f64::min);
+    let paced = pending.pace.map(|pace| STAGED_AT.get() + pace - EARLY);
+    #[cfg(feature = "capture")]
+    if TICK.get().is_some() {
+        let woken = delay.map(|delay| if delay <= 0.02 { f64::MIN } else { now() + delay });
+        DUE.set(DUE.get().into_iter().chain(paced).chain(woken).reduce(f64::min));
+        return queue_frame(window);
+    }
+    if paced.is_some() {
+        PACED.set(paced);
+        follow(window);
+    }
+    let Some(delay) = delay else { return };
     let generation = GENERATION.get() + 1;
     GENERATION.set(generation);
     if delay <= 0.02 {
@@ -271,10 +345,10 @@ impl Drop for Screen {
     }
 }
 
-const NAMED: [&str; 49] = [
+const NAMED: [&str; 50] = [
     "enter", "backspace", "delete", "left", "right", "up", "down", "home", "end", "tab", "escape", "pageup", "pagedown", "a",
     "c", "x", "z", "space", "b", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "w",
-    "y", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+    "y", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "menu",
 ];
 
 fn code(key: &str, modifiers: Modifiers) -> Option<u32> {
@@ -283,6 +357,7 @@ fn code(key: &str, modifiers: Modifiers) -> Option<u32> {
         0..13 => true,
         13..17 => secondary(modifiers),
         17 => !modifiers.alt && !field::active(),
+        49 => true,
         _ => cfg!(not(target_os = "macos")) && secondary(modifiers) && !modifiers.alt,
     };
     sent.then_some(at as u32)
@@ -302,6 +377,7 @@ fn canonical(stroke: &Keystroke) -> (&str, Modifiers) {
         "insert" if stroke.modifiers == control => ("c", control),
         "insert" if stroke.modifiers == shift => ("v", control),
         "delete" if stroke.modifiers == shift && field::active() => ("x", control),
+        "f10" if stroke.modifiers == shift => ("menu", Modifiers::none()),
         key => (key, stroke.modifiers),
     }
 }
@@ -886,6 +962,19 @@ pub fn loom_host_wake(seconds: f64) {
 }
 
 #[ffi_export]
+pub fn loom_host_pace(seconds: f64) {
+    if seconds.is_finite() {
+        PENDING.with_borrow_mut(|p| p.pace = Some(p.pace.map_or(seconds, |pace| pace.min(seconds)).max(0.)));
+    }
+}
+
+#[cfg(feature = "capture")]
+#[ffi_export]
+pub fn loom_host_on_tick(tick: extern "C" fn() -> f64) {
+    TICK.set(Some(tick));
+}
+
+#[ffi_export]
 pub fn loom_host_on_paste(paste: extern "C" fn()) {
     PASTE.set(Some(paste));
 }
@@ -1053,6 +1142,7 @@ mod tests {
         static PREPARED: Cell<u32> = const { Cell::new(0) };
         static FRAME_REDRAWS: Cell<bool> = const { Cell::new(false) };
         static MOUSE_REDRAWS: Cell<bool> = const { Cell::new(false) };
+        static PACES: Cell<bool> = const { Cell::new(false) };
     }
 
     extern "C" fn animated_frame(_: f32, _: f32, _: f32, _: f64) {
@@ -1061,7 +1151,11 @@ mod tests {
         if FRAME_REDRAWS.get() {
             loom_host_redraw();
         }
-        loom_host_wake(0.008);
+        if PACES.get() {
+            loom_host_pace(1. / 60.);
+        } else {
+            loom_host_wake(0.008);
+        }
     }
 
     extern "C" fn animated_mouse(_: u32, _: f32, _: f32, _: u32, _: u32, _: u32) {
@@ -1134,6 +1228,65 @@ mod tests {
     fn pointer_input_keeps_the_next_animation_frame_for_a_screen_reader() {
         let counts = prepared_and_shown(Animated { frame_redraws: false, mouse_redraws: Some(false), is_described: true });
         assert_eq!(counts, [(1, 1); 6]);
+    }
+
+    #[test]
+    fn a_paced_picture_prepares_only_its_own_frames() {
+        PACES.set(true);
+        let counts = prepared_and_shown(Animated { frame_redraws: false, mouse_redraws: None, is_described: false });
+        let touched = prepared_and_shown(Animated { frame_redraws: false, mouse_redraws: Some(true), is_described: false });
+        PACES.set(false);
+        assert_eq!(counts, [(0, 0), (1, 1), (0, 0), (1, 1), (0, 0), (1, 1)]);
+        assert_eq!(touched, [(1, 1); 6]);
+    }
+
+    #[test]
+    fn a_ticked_window_paints_only_when_a_frame_is_asked_for() {
+        thread_local! {
+            static TICKS: Cell<u32> = const { Cell::new(0) };
+        }
+        extern "C" fn tick() -> f64 {
+            TICKS.set(TICKS.get() + 1);
+            if TICKS.get() == 3 {
+                loom_host_redraw();
+            }
+            f64::from(TICKS.get()) / 120.
+        }
+        extern "C" fn still(_: f32, _: f32, _: f32, _: f64) {
+            PREPARED.set(PREPARED.get() + 1);
+            stage::loom_quad(PREPARED.get() as f32, 0., 10., 10., 0., 0., 0., 0., 0xff00_00ff, 0., 0);
+            if TICKS.get() == 3 {
+                loom_host_pace(1. / 60.);
+            }
+        }
+        let _guard = media::tests::exclusive();
+        forget();
+        surface::recycle();
+        PREPARED.set(0);
+        TICKS.set(0);
+        install_hooks(still, mouse, scroll, key);
+        loom_host_on_tick(tick);
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, gpui_platform::current_text_system());
+        let handle = cx.open_window(size(px(480.), px(320.)), screen_view);
+        let mut visual = gpui::VisualTestContext::from_window(handle.into(), &cx);
+        visual.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        visual.run_until_parked();
+        let counts: Vec<u32> = (0..7)
+            .map(|_| {
+                let before = PREPARED.get();
+                visual.platform_window().simulate_frame_request(Default::default());
+                visual.run_until_parked();
+                PREPARED.get() - before
+            })
+            .collect();
+        drop(visual);
+        drop(cx);
+        forget();
+        surface::recycle();
+        assert_eq!((TICKS.get(), counts), (7, vec![0, 0, 1, 0, 1, 0, 0]));
     }
 
     #[test]
@@ -1267,6 +1420,13 @@ mod tests {
         field::loom_host_field(1, c"a".into(), false, 1, 1, u32::MAX, u32::MAX, 0., 0., 1., 16.);
         assert_eq!(received(&keys), usual);
         field::reset();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_menu_key_and_shift_f10_reach_the_screen() {
+        assert_eq!(received(&["menu", "shift-f10"]), [[Received::Key("menu", 0)], [Received::Key("menu", 0)]]);
+        assert!(received(&["f10", "ctrl-f10", "alt-f10", "ctrl-shift-f10"]).iter().all(Vec::is_empty));
     }
 
     #[cfg(target_os = "macos")]

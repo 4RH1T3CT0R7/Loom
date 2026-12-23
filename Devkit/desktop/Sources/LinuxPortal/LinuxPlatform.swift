@@ -11,6 +11,7 @@ public final class LinuxPlatform: PlatformServicing {
     public let notifications: PlatformNotifications
     public let workspace: PlatformWorkspace
     public let screens: PlatformScreens
+    public let filePreviews: PlatformFilePreviews?
     public let input: PlatformInput
     public let mediaControls: PlatformMediaControls
     public let location: PlatformLocation
@@ -20,6 +21,7 @@ public final class LinuxPlatform: PlatformServicing {
     public let sounds: PlatformSounds
     public let secrets: PlatformSecrets
     public let processUsage: PlatformProcessUsage = LinuxProcessUsage()
+    public let memoryPressure: PlatformMemoryPressure
     public var pasteboard: PlatformPasteboard { base.pasteboard }
     public let cursor: PlatformCursor
     public var haptics: PlatformHaptics { base.haptics }
@@ -34,10 +36,11 @@ public final class LinuxPlatform: PlatformServicing {
     public var biometricsAvailable: Bool { base.biometricsAvailable }
     public var passkeys: PlatformPasskeys { base.passkeys }
 
-    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil, sounds: HostSounds? = nil, secrets: SecretServiceBus? = nil, keyboard: HostKeyboard? = nil) {
+    init(portal: (PortalBus & PortalWorkspaceBus & PortalLocationBus & PortalInhibitBus & PortalCameraBus & PortalAppearanceBus & PortalMemoryBus)?, notifications: DesktopNotificationBus?, monitors: LinuxDisplaySource?, idle: LinuxIdleTime, media: HostMediaBus? = nil, status: StatusNotifierBus? = nil, launcher: LinuxLauncherBadge? = nil, sounds: HostSounds? = nil, secrets: SecretServiceBus? = nil, keyboard: HostKeyboard? = nil, previewer: LinuxPreviewerBus? = nil) {
         base = Platform.current
         cursor = HostCursor(over: base.cursor)
-        workspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace) } ?? base.workspace
+        workspace = portal.map { [base] in PortalWorkspace(bus: $0, base: base.workspace, processShell: HostPrograms(), deliver: HostMainQueue.async) } ?? base.workspace
+        filePreviews = previewer.map { [workspace] in LinuxFilePreviews(bus: $0, workspace: workspace, deliver: HostMainQueue.async) } ?? base.filePreviews
         filePanels = portal.map { PortalFilePanels(bus: $0) } ?? base.filePanels
         location = portal.map { PortalLocation(bus: $0) } ?? base.location
         capturePermissions = portal.map { PortalCapturePermissions(bus: $0) } ?? base.capturePermissions
@@ -45,6 +48,7 @@ public final class LinuxPlatform: PlatformServicing {
         screens = monitors.map { LinuxScreens(source: $0) } ?? base.screens
         input = HostInput(base: base.input, idle: { idle.current }, languages: keyboard?.languages ?? { nil })
         mediaControls = media?.makeControls() ?? base.mediaControls
+        memoryPressure = HostMemoryPressure(LinuxMemoryPressure(bus: portal))
         let appearance = portal.map { PortalAppearance(bus: $0) }
         accessibility = appearance.map { LinuxAccessibility(source: PortalAccessibilitySource(appearance: $0), deliver: { $0() }) } ?? base.accessibility
         self.sounds = sounds.map { LinuxFeedback(cursorHost: $0, soundHost: $0) } ?? base.sounds
@@ -74,10 +78,11 @@ public final class LinuxPlatform: PlatformServicing {
         let launcher = HostLauncher.connect()
         let secrets = HostSecretBus.connect()
         let keyboard = HostKeyboard.connect()
+        let previewer = HostPreviewer.connect()
         let idle = systemIdleTime()
         LinuxPlatform.idle = idle
         loom_input_observe { LinuxPlatform.idle?.inputReceived() }
-        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors, idle: idle, media: media, status: status, launcher: launcher, sounds: HostSounds(), secrets: secrets, keyboard: keyboard))
-        return portal != nil || notifications != nil || monitors != nil || media != nil || status != nil || launcher != nil || secrets != nil || keyboard != nil
+        Platform.install(LinuxPlatform(portal: portal, notifications: notifications, monitors: monitors, idle: idle, media: media, status: status, launcher: launcher, sounds: HostSounds(), secrets: secrets, keyboard: keyboard, previewer: previewer))
+        return portal != nil || notifications != nil || monitors != nil || media != nil || status != nil || launcher != nil || secrets != nil || keyboard != nil || previewer != nil
     }
 }

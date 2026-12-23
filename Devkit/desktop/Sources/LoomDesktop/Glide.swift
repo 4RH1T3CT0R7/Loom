@@ -10,6 +10,7 @@ struct GlideOwner {
     private(set) weak var field: Field?
     private(set) weak var screen: Screen?
     var last: CGPoint?
+    var time: Double?
 
     init(_ element: Element, _ kind: Kind) { (self.element, self.kind) = (element, kind) }
 
@@ -43,7 +44,9 @@ struct PageSwipe {
 extension Screen {
     func cancelScroll() {
         endScrollGesture(.cancelled)
+        releaseEdge()
         scrollRouter.reset()
+        titleWheel = TitleWheel()
         endGlide()
         painter.swipes.lift(cancelled: true)
         for id in Array(pageSwipes.keys) { settlePage(id, cancelled: true) }
@@ -51,7 +54,12 @@ extension Screen {
     }
 
     func liftScroll() -> Bool {
+        let pending = titleWheel.finish()
         if nested.values.contains(where: { $0.lift() }) { return true }
+        if let pending {
+            scroll(pending.point, dx: pending.dx, dy: pending.dy, precise: true, isHeldBack: true)
+            endScrollGesture(.ended)
+        }
         let pages = Array(pageSwipes.keys), still = glideOwner != nil && reducesMotion
         for id in pages { settlePage(id) }
         scrollRouter.reset()
@@ -66,7 +74,12 @@ extension Screen {
         }
         announce(.wheel(dx: dx, dy: dy, precise: true, momentum: true), at: p)
         let moves = moveGlide(p, dx: dx, dy: dy)
-        if moves { glideOwner?.last = p } else { glideOwner = nil }
+        if moves {
+            glideOwner?.last = p
+            glideOwner?.time = clock.now
+        } else {
+            glideOwner = nil
+        }
         return moves
     }
 
@@ -87,6 +100,8 @@ extension Screen {
         #endif
     }()
 
+    static let wheelLineHeight = 40.0
+
     func scrollView(_ found: Element?, at p: CGPoint, dx: Double, dy: Double, precise: Bool) -> Element? {
         if precise {
             scrollPoint = p
@@ -95,7 +110,7 @@ extension Screen {
                 cancelScrollEnd = clock.schedule(scrollRouter.gestureTimeout) { [weak self] in self?.endScrollGesture(.ended) }
             }
         }
-        let wheelLineHeight = 40.0, unit = precise ? 1 : wheelLineHeight
+        let unit = precise ? 1 : Self.wheelLineHeight
         return deliverScroll(precise ? scrollRoute.isResolved ? .changed : .began : [], to: found, at: p, dx: dx / unit, dy: dy / unit, precise: precise)
     }
 
@@ -151,7 +166,10 @@ extension Screen {
         let limit = vertical ? e.maxScrollOffset : e.contentSize.width - e.frame.width
         let step = GlideOwner.step(Double(vertical ? e.scrollOffset.y : e.scrollOffset.x), Double(limit), by: delta)
         scrollLive(ScrollStep(targetID: "", axis: vertical ? .vertical : .horizontal, newOffset: step.offset, consumed: 0), on: e, precise: true)
-        if vertical, !step.moves { endLiveScroll() }
+        if vertical, !step.moves {
+            endLiveScroll()
+            bounceEdge(e, at: p, by: dy, since: owner.time)
+        }
         hoverAfterScroll(p)
         return step.moves
     }

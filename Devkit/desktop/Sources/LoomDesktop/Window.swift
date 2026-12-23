@@ -2,12 +2,16 @@ import CLoomHost
 import Foundation
 
 enum Desktop {
-    static var screen: Screen?
+    static var screen: Screen? {
+        didSet { if oldValue !== screen { oldValue?.cancelPinch() } }
+    }
     static var steps: [Options.Step] = []
     static var element: String?
+    static var tree: URL?
     static var ahead = 0.0
     static var back: (() -> Bool)?
     static var draw: ((Double) -> Void)?
+    static var tick: (() -> Double)?
     static var pause: ((Double) -> Void)?
     static var problem: Error?
 
@@ -15,6 +19,7 @@ enum Desktop {
         Desktop.screen = screen
         steps = screen.fixtureSteps + options.steps
         element = options.element
+        tree = options.tree
         let width = Float(screen.initialSize.width), height = Float(screen.initialSize.height)
         listen()
         GlassHost.capturing = options.shot != nil
@@ -28,6 +33,7 @@ enum Desktop {
                 deliverReplies()
                 guard Int(index) < Desktop.steps.count else {
                     if Int(index) == Desktop.steps.count, index > 0 { return true }
+                    saveTree()
                     cutPicture()
                     return false
                 }
@@ -69,6 +75,10 @@ func scroll(_ x: Float, _ y: Float, _ dx: Float, _ dy: Float, _ precise: Bool) {
 func key(_ kind: UInt32, _ code: UInt32, _ modifiers: UInt32) {
     if kind == 0, Int(code) < Screen.keys.count {
         let name = Screen.keys[Int(code)]
+        if name == "menu" {
+            if modifiers & 32 == 0 { Desktop.screen?.openFocusedMenu() }
+            return
+        }
         if Desktop.screen?.takesShortcut(name, modifiers: modifiers) == true || Int(code) >= Screen.editKeys.count { return }
         if Desktop.screen?.editing != true {
             if Desktop.screen?.takes(name, modifiers: modifiers) == true { return }
@@ -112,6 +122,11 @@ func listen() {
 #if LOOM_CAPTURE
 private func deliverReplies() {
     for _ in 0..<4 { _ = RunLoop.main.run(mode: .default, before: .distantPast) }
+}
+
+func saveTree() {
+    guard let file = Desktop.tree, let screen = Desktop.screen else { return }
+    do { try screen.elementTree().write(to: file) } catch { Desktop.problem = Desktop.problem ?? error }
 }
 
 func cutPicture() {

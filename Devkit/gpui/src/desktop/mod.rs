@@ -44,7 +44,11 @@ mod notify_icon;
 #[cfg(target_os = "linux")]
 mod player;
 #[cfg(target_os = "linux")]
+mod programs;
+#[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "linux")]
+mod previewer;
 #[cfg(target_os = "windows")]
 mod processes;
 #[cfg(target_os = "windows")]
@@ -52,10 +56,12 @@ mod protection;
 mod scroll;
 #[cfg(target_os = "linux")]
 mod secrets;
+mod shade;
 mod shader;
 #[cfg(target_os = "windows")]
 mod share;
 mod shield;
+mod silhouette;
 #[cfg(target_os = "linux")]
 mod sound_player;
 #[cfg(target_os = "windows")]

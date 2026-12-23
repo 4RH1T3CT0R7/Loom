@@ -38,6 +38,7 @@ uint32_t loom_text_shape(const char *_Nonnull text, const char *_Nonnull family,
 LoomTextCluster loom_text_cluster(uint32_t index);
 uint32_t loom_text_breaks(const char *_Nonnull text);
 uint32_t loom_text_break(uint32_t index);
+void loom_text_features(uint32_t set, const char *_Nonnull tags);
 LoomTextFace loom_text_face(const char *_Nonnull family, float size, float weight, uint32_t flags);
 void loom_text_begin(void);
 void loom_text_span(const char *_Nonnull text, const char *_Nonnull family, float size, float weight, uint32_t flags, uint32_t color, float gap, float kern);
@@ -87,6 +88,12 @@ typedef struct {
 bool loom_conic(float x, float y, float w, float h, LoomConic fill);
 #endif
 void loom_blend(uint32_t mode, bool linear);
+typedef struct { float x, y, w, h; uint32_t color; } LoomSpeck;
+typedef struct { const LoomSpeck *_Nonnull data; size_t length; } LoomSpecks;
+void loom_specks(LoomSpecks specks);
+static inline void loom_specks_paint(const LoomSpeck *_Nonnull specks, size_t count) {
+    loom_specks((LoomSpecks){specks, count});
+}
 void loom_quad(float x, float y, float w, float h, float tl, float tr, float br, float bl, uint32_t color, float border, uint32_t border_color);
 void loom_shadow(float x, float y, float w, float h, float tl, float tr, float br, float bl, float dx, float dy, float blur, float spread, bool inset, uint32_t color);
 void loom_path_begin(void);
@@ -201,6 +208,7 @@ void loom_round_begin(void);
 void loom_round_end(float x, float y, float w, float h, float tl, float tr, float br, float bl, bool smooth);
 bool loom_fade_begin(void);
 bool loom_fade_end(float opacity);
+bool loom_mix_end(uint32_t mode, bool linear, float opacity);
 void loom_shade_begin(void);
 bool loom_shade_end(float dx, float dy, float sigma, uint32_t color);
 bool loom_turn_begin(void);
@@ -211,6 +219,11 @@ void loom_bend_begin(void);
 bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas);
 static inline bool loom_bend_finish(float height, float fade, float above, const float *_Nonnull geometry, size_t count, const float *_Nonnull alphas, size_t stops) {
     return loom_bend_end(height, fade, above, (LoomBendValues){geometry, count}, (LoomBendValues){alphas, stops});
+}
+void loom_effect_begin(float x, float y, float w, float h, float reach);
+bool loom_effect_end(uint32_t kind, float time, float x, float y, float w, float h, float across, float down, LoomBendValues starts, uint32_t columns);
+static inline bool loom_effect_finish(uint32_t kind, float time, float x, float y, float w, float h, float across, float down, const float *_Nonnull starts, size_t count, uint32_t columns) {
+    return loom_effect_end(kind, time, x, y, w, h, across, down, (LoomBendValues){starts, count}, columns);
 }
 bool loom_pixels_paint(LoomPixels bgra, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity);
 static inline bool loom_pixels_draw(const uint8_t *_Nonnull data, size_t length, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) {
@@ -233,6 +246,7 @@ void loom_host_text_input(void (*_Nonnull edit)(uint32_t kind, uint32_t session,
                           uint32_t (*_Nonnull index)(uint32_t session, float x, float y));
 void loom_host_field(uint32_t session, const char *_Nonnull text, bool secure, uint32_t anchor, uint32_t caret, uint32_t marked_start, uint32_t marked_end, float x, float y, float w, float h);
 void loom_host_send_text(uint32_t kind, const char *_Nonnull text, uint32_t start, uint32_t end);
+void loom_host_on_tick(double (*_Nonnull tick)(void));
 void loom_host_cut(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 void loom_host_send_mouse(uint32_t kind, float x, float y, bool secondary, uint32_t clicks);
 void loom_host_send_scroll(float x, float y, float dx, float dy);
@@ -247,6 +261,7 @@ void loom_access_action(const char *_Nonnull name);
 void loom_host_redraw(void);
 bool loom_host_active(void);
 void loom_host_wake(double seconds);
+void loom_host_pace(double seconds);
 void loom_host_shield(bool wanted);
 #if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
 typedef struct { const float *_Nonnull data; size_t length; } LoomAudioSamples;
@@ -434,6 +449,8 @@ void loom_file_icon_theme(void (*_Nonnull found)(const char *_Nonnull name));
 bool loom_thumbnails_connect(void (*_Nonnull finished)(uint32_t id));
 bool loom_thumbnails_queue(uint32_t id, const char *_Nonnull uri, const char *_Nonnull type, const char *_Nonnull flavor);
 void loom_thumbnails_cancel(uint32_t id);
+bool loom_previewer_connect(void (*_Nonnull changed)(bool visible));
+bool loom_previewer_show(const char *_Nonnull uri);
 typedef struct { double x, y, width, height; } LoomArea;
 typedef struct {
     LoomArea bounds, work;
@@ -445,6 +462,10 @@ void loom_monitors_list(void (*_Nonnull monitor)(const char *_Nonnull name, Loom
 void loom_input_observe(void (*_Nonnull received)(void));
 int64_t loom_idle_mutter(void);
 int64_t loom_idle_screen_saver(void);
+bool loom_programs_connect(void);
+int32_t loom_programs_frontmost(void);
+uint32_t loom_programs_window(int32_t process);
+void loom_programs_activate(uint32_t window);
 bool loom_keyboard_observe(void (*_Nonnull changed)(void));
 void loom_keyboard_layouts(void (*_Nonnull found)(const char *_Nonnull layouts, const char *_Nonnull variants, int32_t selected));
 typedef struct { const uint8_t *_Nonnull data; size_t length; } LoomSecretBytes;

@@ -241,6 +241,7 @@ public final class Element {
         set { if anchorsBottom { scrollState.sticksToBottom = newValue } }
     }
     public var maxScrollOffset: CGFloat { max(0, contentSize.height - frame.height) }
+    public var pageDistance: CGFloat { max(1, frame.height - contentInsetTop - contentInsetBottom - 24) }
     public var elasticOffsets: Bool {
         get { scroll?.elastic ?? false }
         set { if newValue || scroll != nil { scrollState.elastic = newValue } }
@@ -5080,12 +5081,14 @@ public final class LoomRuntime {
     private func item(of v: Value, at i: Int) -> Value? {
         guard i >= 0 else { return nil }
         if case let .list(l) = v { return i < l.count ? l[i] : nil }
+        if case let .record(r) = v { return i < r.count ? VM.entryShape.make(.string(r.shape.keys[i]), r.values[i]) : nil }
         if let n = v.asInt, n > 0 { return i < min(n, VM.collectionLimit) ? .int(i) : nil }
         return nil
     }
 
     private func itemCount(of v: Value) -> Int {
         if case let .list(l) = v { return l.count }
+        if case let .record(r) = v { return r.count }
         if let n = v.asInt, n > 0 { return min(n, VM.collectionLimit) }
         return 0
     }
@@ -5114,7 +5117,7 @@ public final class LoomRuntime {
     }
 
     private func rawItems(_ e: Element, node: Node) -> [Value] {
-        let v = structuralValue(e, node, .items)
+        let v = VM.entries(structuralValue(e, node, .items))
         if case let .list(l) = v { return l }
         if let n = v.asInt, n > 0 { return (0..<min(n, VM.collectionLimit)).map { .int($0) } }
         return []
@@ -7316,7 +7319,9 @@ public final class LoomRuntime {
         let lists = only.map { scope in
             scope.isLazy ? [scope] : lazyForEaches.filter { sequence(first: $0, next: { $0.parent }).contains { $0 === scope } }
         }
-        for fe in lists ?? lazyForEaches {
+        let candidates = lists ?? lazyForEaches
+        let unshown = candidates.filter(\.isInactiveAlternative)
+        for fe in unshown.isEmpty ? candidates : candidates.filter({ !$0.isInactiveAlternative }) + unshown {
             guard let rows = fe.lazyRows else { continue }
             let node = nodes[Int(fe.node)]
             let items = forEachItems(fe, node: node)
@@ -8063,6 +8068,7 @@ final class HostEnvironment: LoomEnvironment, LoomSeedObserver {
     var imageSizes: ((String) -> CGSize?)?
 
     func imageSize(_ name: String) -> CGSize? { imageSizes?(name) ?? inner?.imageSize(name) }
+    func drawsSymbol(_ name: String) -> Bool? { inner?.drawsSymbol(name) }
 
     func host(_ index: Int32, _ args: [Value]) -> Value {
         guard index >= 0, Int(index) < pure.count, let body = pure[Int(index)] else { return .null }

@@ -1,8 +1,9 @@
-use std::f32::consts::PI;
+use std::{f32::consts::PI, ops::Range};
 
 pub const REACH: f32 = 3.;
 const CELLS_PER_SIGMA: f32 = 4.;
 const MAX_CELLS: f32 = 512.;
+const WHOLE: f32 = 8_388_608.;
 
 pub const SOURCE_SIDE: u32 = 512;
 
@@ -100,27 +101,44 @@ fn kernel(sigma: f32) -> Vec<f32> {
     weights.iter().map(|w| w / sum).collect()
 }
 
-fn smooth(cells: &[[f32; 4]], width: usize, height: usize, kernel: &[f32], across: bool) -> Vec<[f32; 4]> {
-    let radius = (kernel.len() / 2) as isize;
-    let mut out = vec![[0.; 4]; cells.len()];
-    for y in 0..height {
-        for x in 0..width {
-            let mut sum = [0.; 4];
-            for (i, weight) in kernel.iter().enumerate() {
-                let offset = i as isize - radius;
-                let (sx, sy) = if across { (x as isize + offset, y as isize) } else { (x as isize, y as isize + offset) };
-                if sx < 0 || sy < 0 || sx >= width as isize || sy >= height as isize {
-                    continue;
-                }
-                let cell = cells[sy as usize * width + sx as usize];
-                for (total, channel) in sum.iter_mut().zip(cell) {
-                    *total += channel * weight;
-                }
-            }
-            out[y * width + x] = sum;
-        }
+fn add(sums: &mut [[f32; 4]], cells: &[[f32; 4]], weight: f32) {
+    for (sum, cell) in sums.as_flattened_mut().iter_mut().zip(cells.as_flattened()) {
+        *sum += cell * weight;
     }
-    out
+}
+
+fn smooth_rows(cells: &mut [[f32; 4]], width: usize, lit: Range<usize>, kernel: &[f32]) {
+    let radius = kernel.len() / 2;
+    let mut sums = vec![[0.; 4]; width];
+    for cells in cells.chunks_exact_mut(width) {
+        sums.fill([0.; 4]);
+        for (i, weight) in kernel.iter().enumerate() {
+            let from = lit.start.max(i.saturating_sub(radius));
+            if let (Some(sums), Some(cells)) = (sums.get_mut(from + radius - i..), cells.get(from..lit.end)) {
+                add(sums, cells, *weight);
+            }
+        }
+        cells.copy_from_slice(&sums);
+    }
+}
+
+fn smooth_columns(cells: &[[f32; 4]], width: usize, lit: Range<usize>, kernel: &[f32], mut done: impl FnMut(&[[f32; 4]])) {
+    let radius = kernel.len() / 2;
+    let mut sums = vec![[0.; 4]; width];
+    for y in 0..cells.len() / width {
+        sums.fill([0.; 4]);
+        for (i, weight) in kernel.iter().enumerate() {
+            if let Some(row) = (y + i).checked_sub(radius).filter(|row| lit.contains(row)) {
+                add(&mut sums, &cells[row * width..][..width], *weight);
+            }
+        }
+        done(&sums);
+    }
+}
+
+fn nearest(v: f32) -> f32 {
+    let even = v + WHOLE - WHOLE;
+    even + if v - even >= 0.5 { 1. } else { 0. }
 }
 
 pub fn blur(source: &[[u8; 4]], size: (u32, u32), premultiplied: bool, shape: Shape) -> Option<Blurred> {
@@ -142,36 +160,67 @@ pub fn blur(source: &[[u8; 4]], size: (u32, u32), premultiplied: bool, shape: Sh
             (low, high, (high - low) / (step * scale))
         })
     };
+    let mut weights = Vec::new();
+    let mut across = Vec::with_capacity(width);
+    for x in 0..width {
+        let Some((left, right, part)) = span(x, step_x, w, px, pw, scale_x, columns) else { continue };
+        let (first, from) = (left as usize, weights.len());
+        weights.extend((first..(right.ceil() as usize).min(columns)).map(|sx| overlap(left, right, sx)));
+        across.push((x, first, from..weights.len(), part));
+    }
+    let lit = across.first().map_or(0, |first| first.0)..across.last().map_or(0, |last| last.0 + 1);
     let mut cells = vec![[0.; 4]; width * height];
+    let mut lines = 0..0;
+    let mut row_weights = Vec::new();
+    const INV_255: f32 = 1. / 255.;
     for y in 0..height {
         let Some((top, bottom, part_y)) = span(y, step_y, h, py, ph, scale_y, rows) else { continue };
-        for x in 0..width {
-            let Some((left, right, part_x)) = span(x, step_x, w, px, pw, scale_x, columns) else { continue };
+        lines = if lines.is_empty() { y } else { lines.start }..y + 1;
+        row_weights.clear();
+        let sy_end = (bottom.ceil() as usize).min(rows);
+        row_weights.extend((top as usize..sy_end).map(|sy| (sy, overlap(top, bottom, sy))));
+        for &(x, first, ref part, part_x) in &across {
             let (mut sum, mut total) = ([0.; 4], 0.);
-            for sy in top as usize..(bottom.ceil() as usize).min(rows) {
-                let row = overlap(top, bottom, sy);
-                for sx in left as usize..(right.ceil() as usize).min(columns) {
-                    let weight = row * overlap(left, right, sx);
-                    let pixel = source[sy * columns + sx].map(f32::from);
-                    let alpha = if premultiplied { 1. } else { pixel[3] / 255. };
-                    for i in 0..3 {
-                        sum[i] += pixel[i] * alpha * weight;
+            let col_weights = &weights[part.clone()];
+            for &(sy, row) in &row_weights {
+                let row_pixels = &source[sy * columns + first..];
+                if premultiplied {
+                    for (pixel, &column) in row_pixels.iter().zip(col_weights) {
+                        let weight = row * column;
+                        sum[0] += f32::from(pixel[0]) * weight;
+                        sum[1] += f32::from(pixel[1]) * weight;
+                        sum[2] += f32::from(pixel[2]) * weight;
+                        sum[3] += f32::from(pixel[3]) * weight;
+                        total += weight;
                     }
-                    sum[3] += pixel[3] * weight;
-                    total += weight;
+                } else {
+                    for (pixel, &column) in row_pixels.iter().zip(col_weights) {
+                        let weight = row * column;
+                        let a = f32::from(pixel[3]);
+                        let scale = a * INV_255 * weight;
+                        sum[0] += f32::from(pixel[0]) * scale;
+                        sum[1] += f32::from(pixel[1]) * scale;
+                        sum[2] += f32::from(pixel[2]) * scale;
+                        sum[3] += a * weight;
+                        total += weight;
+                    }
                 }
             }
             if total > 0. {
-                cells[y * width + x] = sum.map(|v| v / total * part_x * part_y);
+                let factor = part_x * part_y / total;
+                cells[y * width + x] = [sum[0] * factor, sum[1] * factor, sum[2] * factor, sum[3] * factor];
             }
         }
     }
-    let cells = smooth(&cells, width, height, &kernel(1. / step_x), true);
-    let cells = smooth(&cells, width, height, &kernel(1. / step_y), false);
-    let pixels = cells.into_iter().flat_map(|cell| {
-        let alpha = cell[3].round().clamp(0., 255.);
-        cell.map(|v| v.round().clamp(0., alpha) as u8)
-    }).collect();
+    smooth_rows(&mut cells[lines.start * width..lines.end * width], width, lit, &kernel(1. / step_x));
+    let mut pixels = vec![0; cells.len() * 4];
+    let mut rows = pixels.as_chunks_mut::<4>().0.iter_mut();
+    smooth_columns(&cells, width, lines, &kernel(1. / step_y), |row| {
+        for (cell, pixel) in row.iter().zip(&mut rows) {
+            let alpha = nearest(cell[3]).min(255.);
+            *pixel = cell.map(|v| (nearest(v).min(alpha) + WHOLE).to_bits() as u8);
+        }
+    });
     Some(Blurred { width: width as u32, height: height as u32, pixels })
 }
 
@@ -196,6 +245,37 @@ mod tests {
         assert!((110..=145).contains(&edge), "{edge}");
         assert!(at(&b, -28., 50., 10.)[3] < 4);
         assert!(at(&b, 20., 50., 10.)[3] > 245);
+    }
+
+    #[test]
+    fn whole_rows_add_up_like_single_cells() {
+        let cell = |i: usize| [i * 37 % 256, i * 91 % 211, i * 53 % 199, i * 17 % 256].map(|v| v as f32 / 1.7);
+        for (width, height, sigma, lit, lines) in [(40, 23, 4., 0..40, 0..23), (7, 5, 4., 2..6, 1..4), (1, 9, 1.3, 0..1, 8..9), (30, 1, 2.6, 20..30, 0..1), (50, 9, 4., 0..3, 0..2), (9, 9, 4., 0..0, 0..0)] {
+            let filled = |i: usize| lit.contains(&(i % width)) && lines.contains(&(i / width));
+            let cells: Vec<_> = (0..width * height).map(|i| if filled(i) { cell(i) } else { [0.; 4] }).collect();
+            let kernel = kernel(sigma);
+            let radius = kernel.len() / 2;
+            let sum = |x: usize, y: usize, across: bool| {
+                kernel.iter().enumerate().fold([0.; 4], |sum: [f32; 4], (i, weight)| {
+                    let (sx, sy) = if across { ((x + i).checked_sub(radius), Some(y)) } else { (Some(x), (y + i).checked_sub(radius)) };
+                    let Some((sx, sy)) = sx.zip(sy).filter(|(sx, sy)| *sx < width && *sy < height) else { return sum };
+                    std::array::from_fn(|c| sum[c] + cells[sy * width + sx][c] * weight)
+                })
+            };
+            let all = |across: bool| (0..width * height).map(|i| sum(i % width, i / width, across)).collect::<Vec<_>>();
+            let (mut across, mut down) = (cells.clone(), Vec::new());
+            smooth_rows(&mut across, width, lit.clone(), &kernel);
+            smooth_columns(&cells, width, lines.clone(), &kernel, |row| down.extend_from_slice(row));
+            assert_eq!(across, all(true));
+            assert_eq!(down, all(false));
+        }
+    }
+
+    #[test]
+    fn halves_are_rounded_up() {
+        for v in [0., 0.25, 0.499_999_97, 0.5, 0.75, 1.499_999_9, 1.5, 126.5, 127.499_99, 254.5, 255., 255.000_02] {
+            assert_eq!(nearest(v), v.round(), "{v}");
+        }
     }
 
     #[test]

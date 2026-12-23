@@ -175,6 +175,7 @@ struct State {
     rows: Vec<Row>,
     clusters: Vec<LoomTextCluster>,
     breaks: Vec<u32>,
+    features: HashMap<u32, Vec<String>>,
     blocks: HashMap<u32, Rc<Block>>,
     sources: HashMap<u64, Vec<u32>>,
     next: u32,
@@ -202,7 +203,7 @@ pub fn count() -> u32 {
 
 pub fn reset() {
     STATE.with_borrow_mut(|s| {
-        *s = State { system: s.system.take(), ..State::default() };
+        *s = State { system: s.system.take(), features: std::mem::take(&mut s.features), ..State::default() };
     });
 }
 
@@ -370,7 +371,16 @@ impl Shaper<'_> {
     }
 
     fn layout_in_word(&self, text: &str, before: &str, after: &str, styles: &[(usize, Style)]) -> Arc<LineLayout> {
-        let line = SharedString::from(format!("{before}{}{after}", clean_line(text)));
+        let clean = clean_line(text);
+        let line = if before.is_empty() && after.is_empty() {
+            SharedString::from(clean.into_owned())
+        } else {
+            let mut combined = String::with_capacity(before.len() + clean.len() + after.len());
+            combined.push_str(before);
+            combined.push_str(clean.as_ref());
+            combined.push_str(after);
+            SharedString::from(combined)
+        };
         let shape = |splits: &[usize]| {
             let mut runs = runs(styles, splits);
             runs[0].len += before.len();
@@ -467,9 +477,13 @@ impl Shaper<'_> {
         let mut graphemes = GraphemeClusterSegmenter::new().segment_str(self.text).peekable();
         let (mut at, mut units) = (0, 0);
         while let (Some(from), Some(&to)) = (graphemes.next(), graphemes.peek()) {
-            let glyphs = advances[at..].iter().take_while(|(i, _)| *i < to).count();
-            let advance: f32 = advances[at..at + glyphs].iter().map(|(_, x)| x).sum();
-            at += glyphs;
+            let mut glyphs = 0usize;
+            let mut advance = 0.0f32;
+            while at < advances.len() && advances[at].0 < to {
+                advance += advances[at].1;
+                glyphs += 1;
+                at += 1;
+            }
             let piece = &self.text[from..to];
             let length = piece.encode_utf16().count() as u32;
             match clusters.last_mut().filter(|_| glyphs == 0) {
@@ -731,6 +745,11 @@ impl Line {
     }
 
     fn index(&self, x: f32) -> usize {
+        let after = self.segments.last().is_none_or(|s| x >= s.x + s.width);
+        if after || x < 0. {
+            let Range { start, end } = self.row.range;
+            return if after == (self.x(start) > self.x(end)) { start } else { end };
+        }
         for s in &self.segments {
             if x < s.x + s.width {
                 let local = x - s.x;
@@ -1094,9 +1113,12 @@ fn text_style(family: char_p::Ref<'_>, size: f32, weight: f32, flags: u32, color
         face.style = FontStyle::Italic;
     }
     let kern = finite(kern);
-    let features = [("tnum", 1, flags & 8 != 0), ("liga", 0, kern != 0.), ("clig", 0, kern != 0.)];
-    let chosen = features.into_iter().filter(|(_, _, chosen)| *chosen);
-    face.features = FontFeatures::new(chosen.filter_map(|(tag, value, _)| Some((tag.parse().ok()?, value))));
+    face.features = STATE.with_borrow(|s| {
+        let features = [("tnum", 1, flags & 8 != 0), ("liga", 0, kern != 0.), ("clig", 0, kern != 0.)];
+        let chosen = features.into_iter().filter(|(_, _, chosen)| *chosen).map(|(tag, value, _)| (tag, value));
+        let named = s.features.get(&(flags >> 16)).into_iter().flatten().map(|tag| (tag.as_str(), 1));
+        FontFeatures::new(chosen.chain(named).filter_map(|(tag, value)| Some((tag.parse().ok()?, value))))
+    });
     Style {
         font: face,
         size: finite(size).clamp(1., 400.),
@@ -1323,6 +1345,12 @@ pub fn loom_text_breaks(text: char_p::Ref<'_>) -> u32 {
 #[ffi_export]
 pub fn loom_text_break(index: u32) -> u32 {
     STATE.with_borrow(|s| s.breaks.get(index as usize).copied().unwrap_or_default())
+}
+
+#[ffi_export]
+pub fn loom_text_features(set: u32, tags: char_p::Ref<'_>) {
+    let tags = tags.to_str().split(',').map(str::to_owned).collect();
+    STATE.with_borrow_mut(|s| s.features.insert(set, tags));
 }
 
 #[ffi_export]
@@ -1677,6 +1705,15 @@ mod tests {
     }
 
     #[test]
+    fn a_point_beside_a_line_is_at_the_end_that_is_drawn_there() {
+        let system = system();
+        for (text, left, right) in [("abc", 0, 3), ("שלום", 8, 0), ("שלום abc", 12, 0), ("abc שלום", 0, 12)] {
+            let line = Shaper { system: &system, text, spans: &[Span { range: 0..text.len(), style: style(400., 0.) }] }.shape(0..text.len());
+            assert_eq!((line.index(-1.), line.index(line.width + 1.)), (left, right), "{text}");
+        }
+    }
+
+    #[test]
     fn a_text_keeps_its_layout_when_a_highlight_moves() {
         let system = system();
         for text in ["Mara met Ty and the office staff at the station", "Привет, встреча на станции", "مرحبا بالعالم"] {
@@ -1916,6 +1953,23 @@ mod tests {
                 assert_eq!(line.index(left + (right - left) * 0.75), letter[1], "{text}");
             }
         }
+    }
+
+    #[test]
+    fn a_face_takes_the_features_of_its_set() {
+        let system = bundled();
+        system.add_fonts(vec![include_bytes!("../../fonts/IBMPlexSans-Regular.ttf").as_slice().into()]).unwrap();
+        install(system);
+        loom_text_features(1, c"ss01".into());
+        loom_text_features(2, c"none,sups".into());
+        let width = |text: &std::ffi::CStr, set: u32| -> f32 {
+            let count = loom_text_shape(text.into(), c"IBM Plex Sans".into(), 20., 400., set << 16, 0.);
+            (0..count).map(|index| loom_text_cluster(index).advance).sum()
+        };
+        assert!(width(c"aa", 1) > width(c"aa", 0) + 1.);
+        assert!(width(c"12", 2) < width(c"12", 0) - 5.);
+        assert_eq!(width(c"12", 1), width(c"12", 0));
+        assert_eq!(width(c"12", 3), width(c"12", 0));
     }
 
     #[test]

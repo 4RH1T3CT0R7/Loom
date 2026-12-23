@@ -61,11 +61,18 @@ fn path_bounds(item: &Record) -> Rect {
     bounds.dilate(Px(margin))
 }
 
-fn measure(items: &[Record], range: Range<usize>, m: Transform) -> Rect {
+fn measure(items: Records<'_>, range: Range<usize>, m: Transform) -> Rect {
     let mut total = Rect::default();
     let mut i = range.start;
     while i < range.end {
-        let item = &items[i];
+        if let Records::List(list) = items
+            && let Some([x, y, w, h]) = list.leaf_rect(i)
+        {
+            total = total.join(&map(rect(x, y, w, h), m));
+            i += 1;
+            continue;
+        }
+        let item = &items.at(i);
         let p = item.p;
         let children = i + 1..item.end;
         let area = match item.op {
@@ -114,10 +121,31 @@ mod tests {
         }
         let mut items = [Record::leaf(70, &shadow), Record::leaf(3, &quad), Record::leaf(71, &[])];
         (items[0].end, items[1].end, items[2].end) = (2, 1, 2);
-        let quarter = measure(&items, 0..3, Transform::from_row(0., 1., -1., 0., 0., 0.));
+        let quarter = measure(Records::Slice(&items), 0..3, Transform::from_row(0., 1., -1., 0., 0., 0.));
         assert!(quarter.bottom().0 >= 116., "{quarter:?}");
-        let half = measure(&items, 0..3, Transform::from_scale(-1., -1.));
+        let half = measure(Records::Slice(&items), 0..3, Transform::from_scale(-1., -1.));
         assert!(half.left().0 <= -116., "{half:?}");
+    }
+
+    #[test]
+    fn measuring_list_rectangles_keeps_shadow_and_transform_bounds() {
+        let mut list = List::default();
+        let mut quad = [0u8; 72];
+        for (index, value) in [2.5f32, 3., 40., 20.].iter().enumerate() {
+            let start = 8 + index * 4;
+            quad[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        list.push(3, &quad, None, None, None, None).unwrap();
+        quad[52..56].copy_from_slice(&30f32.to_le_bytes());
+        quad[68] = 255;
+        list.push(3, &quad, None, None, None, None).unwrap();
+        list.link(size(DevicePixels(100), DevicePixels(100)), 1.).unwrap();
+
+        let inline = [list.record(0), list.record(1)];
+        for m in [Transform::identity(), Transform::from_row(0., 1., -1., 0., 0., 0.)] {
+            let expected = measure(Records::Slice(&inline), 0..2, m);
+            assert_eq!(measure(Records::List(&list), 0..2, m), expected);
+        }
     }
 
     #[test]
@@ -132,7 +160,7 @@ mod tests {
             ..Record::leaf(3, &p)
         }];
         items[0].end = 0;
-        let (quad, curve) = panel(&items, 0..1).unwrap();
+        let (quad, curve) = panel(Records::Slice(&items), 0..1).unwrap();
         assert_eq!(curve, CornerCurve::Continuous);
         assert_eq!(&quad[..32], &p[..32]);
         assert_eq!(&quad[32..36], &[255, 255, 255, 255]);
@@ -140,7 +168,7 @@ mod tests {
 
         p[32] = 128;
         let translucent = [Record::leaf(3, &p)];
-        assert!(panel(&translucent, 0..1).is_none());
+        assert!(panel(Records::Slice(&translucent), 0..1).is_none());
     }
 }
 
@@ -176,11 +204,11 @@ fn outline<'a>(item: &Record<'a>) -> Option<&'a [u8]> {
     }
 }
 
-fn panel(items: &[Record], range: Range<usize>) -> Option<([u8; 64], CornerCurve)> {
-    let first = &items[range.start];
+fn panel(items: Records<'_>, range: Range<usize>) -> Option<([u8; 64], CornerCurve)> {
+    let first = &items.at(range.start);
     let shape = outline(first)?;
     let base = if first.op == 7 {
-        items[..first.end].get(range.start + 1)?
+        &(range.start + 1 < first.end).then(|| items.at(range.start + 1))?
     } else {
         first
     };
@@ -195,10 +223,11 @@ fn panel(items: &[Record], range: Range<usize>) -> Option<([u8; 64], CornerCurve
     }
     let mut i = range.start;
     while i < range.end {
-        if outline(&items[i])? != shape || items[i].curve != first.curve {
+        let item = items.at(i);
+        if outline(&item)? != shape || item.curve != first.curve {
             return None;
         }
-        i = items[i].end + 1;
+        i = item.end + 1;
     }
     let mut quad = [0u8; 64];
     quad[..32].copy_from_slice(shape);
@@ -210,9 +239,15 @@ impl Painter<'_, '_> {
     /// Renders children into a private texture on the GPU, in the command
     /// buffer of the frame that samples it.
     /// The children are clipped to the area inset by the gutter.
-    fn raster(&mut self, range: Range<usize>, area: Rect, m: Transform) -> Result<GpuTexture> {
+    fn raster(
+        &mut self,
+        range: Range<usize>,
+        area: Rect,
+        target: (u32, u32),
+        m: Transform,
+    ) -> Result<GpuTexture> {
         let (w, h) = extent(area);
-        let size = dimensions(w, h)?;
+        let size = dimensions(target.0, target.1)?;
         let g = GUTTER as f32;
         let state = State {
             matrix: m.post_translate(-area.left().0, -area.top().0),
@@ -229,9 +264,12 @@ impl Painter<'_, '_> {
             drawn?;
             scene.finish();
             self.cache.rasters += 1;
-            let texture = match self.cache.take((w, h)) {
+            let texture = match self.cache.take(target) {
                 Some(texture) => texture,
-                None => self.renderer.new_scene_texture(size)?,
+                None => {
+                    self.cache.targets += 1;
+                    self.renderer.new_scene_texture(size)?
+                }
             };
             self.renderer.encode_offscreen(&scene, &texture)?;
             Ok(texture)
@@ -244,7 +282,7 @@ impl Painter<'_, '_> {
     }
 
     fn isolate(&mut self, scene: &mut Scene, state: State, i: usize) -> Result<()> {
-        let item = &self.items[i];
+        let item = &self.items.at(i);
         let mut children = i + 1..item.end;
         let mut m = state.matrix;
         let mut projection = Transform::identity();
@@ -277,14 +315,14 @@ impl Painter<'_, '_> {
         if item.op == 11 {
             cache::write_source_key(
                 &mut self.cache.lookup_key,
-                &self.items[children.clone()],
+                self.items.iter(children.clone()),
                 m.sx,
                 source,
             );
         } else {
             cache::write_key(
                 &mut self.cache.lookup_key,
-                &self.items[i..=item.end],
+                self.items.iter(i..item.end + 1),
                 &[
                     m.sx,
                     m.sy,
@@ -300,13 +338,14 @@ impl Painter<'_, '_> {
         // filtered edges of a rotated group match whichever one it uses.
         let padded = (sw + 2 * GUTTER, sh + 2 * GUTTER);
         let g = GUTTER as f32;
-        let own_uv = [
-            g / padded.0 as f32,
-            g / padded.1 as f32,
-            (g + sw as f32) / padded.0 as f32,
-            (g + sh as f32) / padded.1 as f32,
-        ];
-        let mut uv = own_uv;
+        let own_uv = |target: (u32, u32)| {
+            [
+                g / target.0 as f32,
+                g / target.1 as f32,
+                (g + sw as f32) / target.0 as f32,
+                (g + sh as f32) / target.1 as f32,
+            ]
+        };
         let mut mask_offset = [0., 0.];
         let placement = [
             dest.origin.x.0,
@@ -314,20 +353,23 @@ impl Painter<'_, '_> {
             dest.size.width.0,
             dest.size.height.0,
         ];
+        let exact = (self.immediate == 0).then_some(padded);
         let cached = self
             .cache
-            .layer_for_lookup(placement, self.level != 0 || self.immediate != 0)
-            .map(|layer| (layer.content.clone(), layer.mask.clone()));
+            .layer_for_lookup(exact, placement, self.level != 0 || self.immediate != 0)
+            .map(|layer| (layer.content.clone(), layer.mask.clone(), own_uv(layer.size)));
         let masked = item.op == 66;
         let wide = if masked { 2 * sw + 2 * GUTTER } else { sw };
+        let stable =
+            cached.is_none() && self.immediate == 0 && self.cache.lookup_layer_stable();
         let slot = match cached {
             Some(_) => None,
-            None if self.immediate > 0 || self.cache.lookup_layer_stable() => None,
+            None if self.immediate > 0 || stable => None,
             // Children that change every frame share a scratch page.
             None => self.cache.slot(self.renderer, self.level, wide, sh)?,
         };
         let damage_start = self.cache.gradient_damage().len();
-        let (content, mask) = if let Some(layer) = cached {
+        let (content, mask, uv) = if let Some(layer) = cached {
             layer
         } else if let Some((page, x, y)) = slot {
                 self.cache.rasters += 1;
@@ -348,7 +390,7 @@ impl Painter<'_, '_> {
                 drawn?;
                 let width = PAGE as f32;
                 let height = self.cache.pages[page].height as f32;
-                uv = [
+                let uv = [
                     x as f32 / width,
                     y as f32 / height,
                     (x + sw) as f32 / width,
@@ -357,30 +399,41 @@ impl Painter<'_, '_> {
                 if masked {
                     mask_offset = [(sw + 2 * GUTTER) as f32 / width, 0.];
                 }
-                let texture = self.cache.pages[page].texture.clone();
-                (texture.clone(), masked.then_some(texture))
+                let texture = self.cache.pages[page]
+                    .texture
+                    .clone()
+                    .context("missing scratch texture")?;
+                (texture.clone(), masked.then_some(texture), uv)
         } else {
             let owned_key = (self.immediate == 0).then(|| self.cache.lookup_key.clone());
             let area = source.dilate(Px(g));
-            let content = self.raster(children, area, m)?;
+            let reads_below = self.items.iter(i + 1..item.end)
+                .any(|child| matches!(child.op, 69 | 72));
+            let target = if stable || reads_below || item.op == 11 {
+                padded
+            } else {
+                self.cache.target_size(padded)
+            };
+            let content = self.raster(children, area, target, m)?;
             let mask = if masked {
-                Some(self.raster(i + 1..item.split, area, m)?)
+                Some(self.raster(i + 1..item.split, area, target, m)?)
             } else {
                 None
             };
             if let Some(key) = owned_key {
                 self.cache.store_layer(
                     key,
-                    padded,
+                    target,
+                    target != padded,
                     content.clone(),
                     mask.clone(),
                     self.cache.gradient_damage().len() > damage_start,
                 );
             } else {
                 self.cache
-                    .store_transient_layer(padded, content.clone(), mask.clone());
+                    .store_transient_layer(target, content.clone(), mask.clone());
             }
-            (content, mask)
+            (content, mask, own_uv(target))
         };
         self.cache.project_gradient_damage(damage_start, placement);
         self.composite(scene, state, i, source, dest, projection, content, mask, uv, mask_offset)
@@ -400,7 +453,7 @@ impl Painter<'_, '_> {
         uv: [f32; 4],
         mask_offset: [f32; 2],
     ) -> Result<()> {
-        let item = &self.items[i];
+        let item = &self.items.at(i);
         let (l, t, r, b) = (
             source.left().0,
             source.top().0,
@@ -434,24 +487,21 @@ impl Painter<'_, '_> {
         )
     }
 
-    /// The slices of the only path in a shadow, and its index.
-    fn slices(&self, i: usize, mut m: Transform, reach: f32) -> Option<(slice::Slices, usize)> {
-        let (mut index, mut end) = (i + 1, self.items[i].end);
-        while let Some(item) = self.items[..end].get(index)
+    /// The index of the only path in a shadow, and its transform.
+    fn only_path(&self, i: usize, mut m: Transform) -> Option<(usize, Transform)> {
+        let (mut index, mut end) = (i + 1, self.items.at(i).end);
+        while let Some(item) = (index < end).then(|| self.items.at(index))
             && item.op == 11
             && item.end + 1 == end
         {
             m = m.pre_concat(transform(item.p));
             (index, end) = (index + 1, item.end);
         }
-        if index + 1 != end {
-            return None;
-        }
-        Some((slice::slices(&self.items[index], m, reach)?, index))
+        (index + 1 == end && self.items.at(index).path.is_some()).then_some((index, m))
     }
 
     fn shadow(&mut self, scene: &mut Scene, state: State, i: usize) -> Result<()> {
-        let item = &self.items[i];
+        let item = &self.items.at(i);
         let [dx, dy, blur] = floats(item.p, 0);
         let color = word(item.p, 12);
         let m = state.matrix;
@@ -464,7 +514,21 @@ impl Painter<'_, '_> {
         let sigma = shadow_sigma(blur * drawn);
         let reach = (3. * sigma).ceil() + GUTTER as f32;
         let local = Transform::from_scale(drawn, drawn);
-        let bounds = measure(self.items, i + 1..item.end, local);
+        let items = self.items;
+        let alone = (sigma < UNREDUCED_SIGMA)
+            .then(|| self.only_path(i, local))
+            .flatten();
+        let outline = alone.map(|(index, m)| {
+            let path = items.at(index);
+            self.cache.outline(&path, m, reach, || slice::Outline {
+                bounds: measure(items, index..index + 1, m),
+                slices: slice::slices(&path, m, reach),
+            })
+        });
+        let bounds = match &outline {
+            Some(outline) => outline.bounds,
+            None => measure(items, i + 1..item.end, local),
+        };
         let offset = point(Px(m.tx + dx * scale), Px(m.ty + dy * scale));
         let visible = (state.clip - offset).map(|v| Px(v.0 / stretch));
         let mut source = cover(bounds);
@@ -472,9 +536,9 @@ impl Painter<'_, '_> {
             area.size.width.0 * area.size.height.0 > MAX_SHADOW_PIXELS
                 || area.size.width.0.max(area.size.height.0) > MAX_SHADOW_SIDE
         };
-        let sliced = (sigma < UNREDUCED_SIGMA)
-            .then(|| self.slices(i, local, reach))
-            .flatten()
+        let sliced = outline
+            .as_ref()
+            .and_then(|outline| outline.slices.as_ref().zip(alone))
             .filter(|(slices, _)| !too_large(slices.shrink(source)));
         if sliced.is_none() && too_large(source) {
             source = cover(source.intersect(&visible.dilate(Px(reach))));
@@ -503,12 +567,12 @@ impl Painter<'_, '_> {
                 cache::write_slices_key(&mut self.cache.lookup_key, &slices.key, sigma, raster);
             }
             (None, Some(quad)) => {
-                cache::write_shadow_key(&mut self.cache.lookup_key, &quad[..], drawn, sigma, source);
+                cache::write_shadow_key(&mut self.cache.lookup_key, quad.iter().copied(), drawn, sigma, source);
             }
             (None, None) => {
                 cache::write_shadow_key(
                     &mut self.cache.lookup_key,
-                    &self.items[i + 1..item.end],
+                    self.items.iter(i + 1..item.end),
                     drawn,
                     sigma,
                     source,
@@ -521,7 +585,7 @@ impl Painter<'_, '_> {
         let damage_start = self.cache.gradient_damage().len();
         let texture = match self
             .cache
-            .layer_for_lookup(placement, self.level != 0 || self.immediate != 0)
+            .layer_for_lookup(None, placement, self.level != 0 || self.immediate != 0)
         {
             Some(layer) => layer.content.clone(),
             None => {
@@ -529,15 +593,15 @@ impl Painter<'_, '_> {
                 let commands: Rc<[u8]>;
                 let path;
                 let (items, range, matrix) = match (sliced, &panel_record) {
-                    (Some((slices, index)), _) => {
-                        commands = Rc::from(slices.path);
+                    (Some((slices, (index, _))), _) => {
+                        commands = Rc::from(slices.path.as_slice());
                         path = [Record {
                             path: Some(&commands),
-                            ..Record::leaf(6, self.items[index].p)
+                            ..Record::leaf(6, self.items.at(index).p)
                         }];
-                        (&path[..], 0..1, slices.matrix)
+                        (Records::Slice(&path), 0..1, slices.matrix)
                     }
-                    (None, Some(quad)) => (&quad[..], 0..1, local),
+                    (None, Some(quad)) => (Records::Slice(quad), 0..1, local),
                     (None, None) => (self.items, i + 1..item.end, local),
                 };
                 let sharp = Painter {
@@ -547,7 +611,7 @@ impl Painter<'_, '_> {
                     immediate: self.immediate,
                     level: self.level,
                 }
-                .raster(range, raster, matrix)?;
+                .raster(range, raster, extent(raster), matrix)?;
                 let texture = self.renderer.blur(&sharp, sigma)?;
                 self.cache.blurs += 1;
                 if !std::ptr::eq(&*texture, &*sharp) {
@@ -556,7 +620,7 @@ impl Painter<'_, '_> {
                 let size = (texture.width() as u32, texture.height() as u32);
                 let has_gradient = self.cache.gradient_damage().len() > damage_start;
                 self.cache
-                    .store_layer(key, size, texture.clone(), None, has_gradient);
+                    .store_layer(key, size, false, texture.clone(), None, has_gradient);
                 texture
             }
         };
@@ -589,19 +653,22 @@ impl Painter<'_, '_> {
     pub(super) fn flush(&mut self) -> Result<()> {
         self.cache.pages.sort_by_key(|page| std::cmp::Reverse(page.level));
         for page in &mut self.cache.pages {
-            page.scene.finish();
-            self.renderer.encode_offscreen(&page.scene, &page.texture)?;
+            if page.written {
+                let texture = page.texture.as_ref().context("missing scratch target")?;
+                page.scene.finish();
+                self.renderer.encode_offscreen(&page.scene, texture)?;
+            }
         }
         Ok(())
     }
 
     pub(super) fn group(&mut self, scene: &mut Scene, mut state: State, i: usize) -> Result<()> {
-        let item = &self.items[i];
+        let item = &self.items.at(i);
         let children = i + 1..item.end;
         if children.is_empty() {
             return Ok(());
         }
-        let single = &self.items[i + 1];
+        let single = &self.items.at(i + 1);
         let simple = children.len() == 1
             && match single.op {
                 3 => word(single.p, 60) & 255 == 0,

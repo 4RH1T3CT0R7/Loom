@@ -1,29 +1,15 @@
-use super::{Job, Media, Pixmap, PixmapData, STORE, submit};
+use super::{Job, Media, Pixmap, STORE, submit};
 use safer_ffi::prelude::*;
 
 fn copy_premultiplied(pixels: &Pixmap, out: &mut [u8]) -> bool {
     if out.is_empty() || out.len() != crate::budget::pixmap_bytes(pixels.width, pixels.height) {
         return false;
     }
-    match &pixels.data {
-        PixmapData::Rgba(bytes) => {
-            out.copy_from_slice(bytes);
-            for pixel in out.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
-            }
-        }
-        PixmapData::Shared { image, translucent } => {
-            let Some(bytes) = image.as_bytes(0).filter(|bytes| bytes.len() == out.len()) else { return false };
-            out.copy_from_slice(bytes);
-            if *translucent {
-                for [b, g, r, a] in out.as_chunks_mut::<4>().0 {
-                    for channel in [b, g, r] {
-                        *channel = (u16::from(*channel) * u16::from(*a)).div_ceil(255) as u8;
-                    }
-                }
-            }
-        }
+    let bytes = pixels.bytes();
+    if bytes.len() != out.len() {
+        return false;
     }
+    out.copy_from_slice(bytes);
     true
 }
 
@@ -49,13 +35,10 @@ pub fn loom_image_from(bgra: c_slice::Ref<'_, u8>, width: u32) -> u32 {
     if row == 0 || bgra.is_empty() || !bgra.len().is_multiple_of(row) {
         return 0;
     }
-    let mut bytes = bgra.to_vec();
-    for pixel in bytes.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let height = (bytes.len() / row) as u32;
+    let Ok(height) = u32::try_from(bgra.len() / row) else { return 0 };
+    let Some(pixels) = Pixmap::from_bgra(width, height, bgra.to_vec()) else { return 0 };
     STORE.with_borrow_mut(|s| {
-        s.items.push(Media { size: (width, height), pixels: Some(Pixmap::from_rgba(width, height, bytes)), ..Media::default() });
+        s.items.push(Media { size: (width, height), pixels: Some(pixels), ..Media::default() });
         s.items.len() as u32
     })
 }
@@ -81,8 +64,7 @@ mod tests {
         assert_eq!((loom_image_state(id), loom_image_width(id), loom_image_height(id)), (1, 2, 2));
         assert_eq!(read(id, 16).unwrap(), PIXELS);
         assert!(loom_image_paint(id, 3., 0., 0., 2., 2., 0., 0., 2., 2., 0., 0., 0., 0., 0, 1.));
-        let after = read(id, 16).unwrap();
-        assert!(after.iter().zip(PIXELS).all(|(a, b)| a.abs_diff(b) <= 1), "{after:?}");
+        assert_eq!(read(id, 16).unwrap(), PIXELS);
         reset();
         stage::reset();
     }

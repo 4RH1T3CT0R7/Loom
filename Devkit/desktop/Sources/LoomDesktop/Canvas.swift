@@ -78,11 +78,19 @@ struct Canvas {
     var blend: Blend?
     var frame: Affine?
     var fade = 1.0
+    var mixing: Element?
+    var viewport: Affine?
 
     func moved(_ x: Double, _ y: Double, opacity: Double) -> Canvas {
         var canvas = self
         canvas.t = Affine.translation(x, y).then(t)
         canvas.alpha *= opacity
+        return canvas
+    }
+
+    func opaque(_ opacity: Double) -> Canvas {
+        var canvas = self
+        canvas.alpha = opacity
         return canvas
     }
 
@@ -96,14 +104,16 @@ struct Canvas {
         return (shape.rect == whole ? area : points(shape.rect), shape.radii.map { $0 / scale })
     }
 
-    func pixels(_ area: Area) -> CGRect {
+    func pixels(_ area: Area) -> CGRect { edges(area).rect }
+
+    func edges(_ area: Area) -> Area {
         func round(_ v: Double) -> Double { (abs(v) - 0.5).rounded(.up) * (v < 0 ? -1 : 1) }
         func edges(_ low: Double, _ high: Double) -> (Double, Double) {
             let low = Double(Float(low) * Float(scale)), high = Double(Float(high) * Float(scale)), from = round(low), to = round(high)
             return from == to && (0.49..<1).contains(high - low) ? (low.rounded(.down), low.rounded(.down) + 1) : (from, max(from, to))
         }
         let (left, right) = edges(area.left, area.right), (top, bottom) = edges(area.top, area.bottom)
-        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        return Area(left: left, top: top, right: right, bottom: bottom)
     }
 
     func points(_ r: CGRect) -> Area {
@@ -433,6 +443,13 @@ struct Canvas {
         var canvas = self
         (canvas.alpha, canvas.fade) = (1, fade * alpha)
         return loom_fade_end(body(canvas) ? Float(alpha) : 0)
+    }
+
+    func mixed(_ e: Element, _ blend: Blend, _ body: (Canvas) -> Bool) -> Bool {
+        guard t.isStraight, frame == nil, loom_fade_begin() else { return false }
+        var canvas = self
+        (canvas.alpha, canvas.fade, canvas.mixing) = (1, fade * alpha, e)
+        return loom_mix_end(blend.mode, blend.linear, body(canvas) ? Float(alpha) : 0)
     }
 
     func text(_ block: TextBlock, x: Double, y: Double, width: Double, align: Align, tint: Ink? = nil) {

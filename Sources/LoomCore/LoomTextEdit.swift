@@ -5,6 +5,17 @@ public struct LoomTextEdit: Equatable, Sendable {
         let caret: Int
     }
 
+    public enum EditKind: Sendable { case typing, deleting, other }
+
+    private struct Run: Equatable {
+        let kind: EditKind
+        let end: Int
+
+        func continues(_ kind: EditKind, _ range: Range<Int>) -> Bool {
+            self.kind == kind && (kind == .typing ? range == end..<end : range.lowerBound == end || range.upperBound == end)
+        }
+    }
+
     public static let undoLimit = 200
 
     public private(set) var text: String
@@ -17,6 +28,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     private var origin: Snapshot?
     private var compositionSource: Range<Int>?
     private var groupStart: Snapshot?
+    private var run: Run?
     private var undo: [Snapshot] = []
     private var future: [Snapshot] = []
 
@@ -83,13 +95,22 @@ public struct LoomTextEdit: Equatable, Sendable {
 
     public func after(_ offset: Int) -> Int { self.offset(character: characters(before: offset) + 1) }
 
+    public func pasted(_ text: String) -> String { multiline ? text : LoomSingleLine.joined(text) ?? text }
+
+    private static func isWord(_ characters: [Character], _ at: Int) -> Bool {
+        let c = characters[at]
+        if c.isLetter || c.isNumber || c == "_" { return true }
+        guard "'\u{2019}.,;".contains(c), at > 0, at + 1 < characters.count else { return false }
+        let before = characters[at - 1], after = characters[at + 1]
+        return before.isNumber && after.isNumber || c != "," && c != ";" && before.isLetter && after.isLetter
+    }
+
     public func word(from offset: Int, forward: Bool) -> Int {
         let characters = Array(text)
         var at = forward ? self.characters(before: offset) : text[..<index(offset)].count
         func skip(_ letters: Bool) {
             while forward ? at < characters.count : at > 0 {
-                let c = characters[forward ? at : at - 1]
-                guard (c.isLetter || c.isNumber) == letters else { return }
+                guard Self.isWord(characters, forward ? at : at - 1) == letters else { return }
                 at += forward ? 1 : -1
             }
         }
@@ -102,7 +123,7 @@ public struct LoomTextEdit: Equatable, Sendable {
         let characters = Array(text), empty = snapped(offset)..<snapped(offset)
         func kind(_ at: Int) -> Int {
             let c = characters[at]
-            return c.isNewline ? 0 : c.isLetter || c.isNumber ? 1 : c.isWhitespace ? 2 : 3
+            return c.isNewline ? 0 : Self.isWord(characters, at) ? 1 : c.isWhitespace ? 2 : 3
         }
         var start = self.characters(before: offset)
         if start == characters.count || kind(start) == 0 { start -= 1 }
@@ -115,11 +136,13 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     public mutating func place(_ offset: Int, extending: Bool = false) {
+        run = nil
         caret = snapped(offset)
         if !extending { anchor = caret }
     }
 
     public mutating func select(_ range: Range<Int>, reversed: Bool = false) {
+        run = nil
         let range = snapped(range)
         anchor = reversed ? range.upperBound : range.lowerBound
         caret = reversed ? range.lowerBound : range.upperBound
@@ -131,6 +154,7 @@ public struct LoomTextEdit: Equatable, Sendable {
         marked = nil
         origin = nil
         compositionSource = nil
+        run = nil
         undo = []
         future = []
         caret = snapped(caret)
@@ -192,12 +216,14 @@ public struct LoomTextEdit: Equatable, Sendable {
         groupStart = nil
     }
 
-    private mutating func record(_ old: Snapshot) {
+    private mutating func record(_ old: Snapshot, as kind: EditKind = .other, over range: Range<Int> = 0..<0) {
         guard groupStart == nil, !old.text.utf16.elementsEqual(text.utf16) else { return }
-        recordCommit(old)
+        if run?.continues(kind, range) != true { recordCommit(old) }
+        run = kind == .other ? nil : Run(kind: kind, end: caret)
     }
 
     private mutating func recordCommit(_ old: Snapshot) {
+        run = nil
         future.removeAll(keepingCapacity: true)
         appendUndo(old)
     }
@@ -215,7 +241,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     @discardableResult
-    public mutating func replace(_ range: Range<Int>? = nil, with raw: String) -> Bool {
+    public mutating func replace(_ range: Range<Int>? = nil, with raw: String, as kind: EditKind = .other) -> Bool {
         guard let insert = normalizedInput(raw) else { return false }
         var target = range.map(snapped) ?? marked ?? selection
         var old = snapshot
@@ -245,7 +271,7 @@ public struct LoomTextEdit: Equatable, Sendable {
         splice(target, made)
         caret = snapped(far ? caret - shift : target.lowerBound + made.utf16.count)
         anchor = caret
-        if marked != nil { finish() } else { record(old) }
+        if marked != nil { finish() } else { record(old, as: kind, over: target) }
         return true
     }
 
@@ -412,6 +438,7 @@ public struct LoomTextEdit: Equatable, Sendable {
     }
 
     private mutating func restore(_ old: Snapshot) {
+        run = nil
         text = old.text
         anchor = old.anchor
         caret = old.caret

@@ -1,5 +1,5 @@
-use super::{Fill, Group, Item, Shape, Stage, corners, group::MAX_DEPTH, loom_glass_supported, on_pixels, rect, stage, text};
-use crate::desktop::blur::REACH;
+use super::{Fill, Group, Item, LoomSpeck, Shape, Stage, corners, group::MAX_DEPTH, loom_glass_supported, on_pixels, rect, stage, text};
+use crate::desktop::{blend::Blend, blur::REACH};
 use gpui::{Bounds, CornerCurve, Corners, Edges, Hsla, Pixels, px};
 use safer_ffi::prelude::*;
 
@@ -27,6 +27,7 @@ fn reach(item: &Item) -> Option<Reach> {
     let same = |bounds: Bounds<Pixels>| Some(Reach { drawn: bounds, ink: bounds });
     let Reach { drawn, ink } = match &item.shape {
         Shape::Quad(bounds, ..) => same(*bounds)?,
+        Shape::Specks(specks) => same(specks.iter().map(LoomSpeck::bounds).reduce(|whole, speck| whole.union(&speck))?)?,
         Shape::Shadow(bounds, _, shadow) if shadow.inset => same(*bounds)?,
         Shape::Shadow(bounds, _, shadow) => same((*bounds + shadow.offset).dilate(shadow.spread_radius + shadow.blur_radius * REACH))?,
         Shape::Path(outline, _) => same(outline.area)?,
@@ -45,10 +46,18 @@ fn is_bordered(shape: &Shape) -> bool {
     matches!(shape, Shape::Quad(_, _, fill, border, color) if *border != Edges::default() && color.a > 0. && !matches!(fill, Fill::Solid(fill) if fill.a == 0.))
 }
 
-fn overlapping(items: &[Item]) -> Option<Bounds<Pixels>> {
+fn covered(items: &[Item]) -> Option<(Bounds<Pixels>, bool)> {
     let (mut overlaps, mut whole, mut inks) = (false, None::<Bounds<Pixels>>, Vec::new());
+    let mut meets = |ink: Bounds<Pixels>| {
+        let met = inks.len() == MAX_COMPARED || inks.iter().any(|other: &Bounds<Pixels>| other.intersects(&ink));
+        inks.push(ink);
+        met
+    };
     for item in items {
-        if let Shape::Group(_, bounds) = &item.shape {
+        if let Shape::Group(group, bounds) = &item.shape {
+            if matches!(group, Group::Mix(..)) {
+                return None;
+            }
             overlaps = true;
             whole = Some(whole.map_or(*bounds, |whole| whole.union(bounds)));
             continue;
@@ -62,11 +71,13 @@ fn overlapping(items: &[Item]) -> Option<Bounds<Pixels>> {
         }
         whole = Some(whole.map_or(drawn, |whole| whole.union(&drawn)));
         if !overlaps && !ink.is_empty() {
-            overlaps = is_bordered(&item.shape) || inks.len() == MAX_COMPARED || inks.iter().any(|other: &Bounds<Pixels>| other.intersects(&ink));
-            inks.push(ink);
+            overlaps = match &item.shape {
+                Shape::Specks(specks) => specks.iter().any(|speck| meets(speck.bounds().intersect(&item.clip))),
+                shape => is_bordered(shape) || meets(ink),
+            };
         }
     }
-    whole.filter(|_| overlaps)
+    whole.map(|whole| (whole, overlaps))
 }
 
 fn corner_squares(clip: &Bounds<Pixels>, radii: &Corners<Pixels>) -> impl Iterator<Item = (Bounds<Pixels>, fn(&Corners<Pixels>) -> Pixels)> {
@@ -79,7 +90,7 @@ fn corner_squares(clip: &Bounds<Pixels>, radii: &Corners<Pixels>) -> impl Iterat
 
 fn sticks_out(item: &Item, clip: &Bounds<Pixels>, radii: &Corners<Pixels>) -> bool {
     match &item.shape {
-        Shape::Quad(..) | Shape::Glass(_) | Shape::Blend(..) | Shape::Backdrop(_) | Shape::Pattern(_) | Shape::Group(..) => return false,
+        Shape::Quad(..) | Shape::Specks(_) | Shape::Glass(_) | Shape::Blend(..) | Shape::Backdrop(_) | Shape::Pattern(_) | Shape::Group(..) => return false,
         Shape::Turned(turned) if !turned.clips.is_empty() => return false,
         _ => {}
     }
@@ -103,6 +114,24 @@ impl Stage {
         self.layers.shift(start);
     }
 
+    fn close(&mut self, opacity: f32, group: impl FnOnce(bool) -> Option<Group>) -> bool {
+        let Some(start) = self.layering.fades.pop() else { return false };
+        let is_valid = opacity > 0. && opacity <= 1.;
+        if start >= self.frame.items.len() {
+            return is_valid;
+        }
+        let covered = if is_valid { covered(&self.frame.items[start..]) } else { None };
+        let placing = covered.and_then(|(whole, overlaps)| Some((group(overlaps)?, self.region(whole)?)));
+        let Some((group, region)) = placing else {
+            self.frame.items.truncate(start);
+            self.layers.forget(start);
+            return false;
+        };
+        self.keep(start, true, region);
+        self.frame.items.push(placed(group, region));
+        true
+    }
+
     fn region(&self, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         let margin = px(1. / self.scale.max(1.));
         let region = on_pixels(bounds.dilate(margin), self.scale.max(1.)).intersect(self.clips.last()?);
@@ -124,19 +153,15 @@ pub fn loom_fade_begin() -> bool {
 #[ffi_export]
 pub fn loom_fade_end(opacity: f32) -> bool {
     stage(|s| {
-        let Some(start) = s.layering.fades.pop() else { return false };
-        if start >= s.frame.items.len() {
-            return opacity > 0.;
-        }
-        let whole = if opacity > 0. && opacity <= 1. { overlapping(&s.frame.items[start..]) } else { None };
-        let Some(region) = whole.and_then(|whole| s.region(whole)) else {
-            s.frame.items.truncate(start);
-            s.layers.forget(start);
-            return false;
-        };
-        s.keep(start, true, region);
-        s.frame.items.push(placed(Group::Over(opacity), region));
-        true
+        s.close(opacity, |overlaps| overlaps.then_some(Group::Over(opacity)))
+    })
+}
+
+#[ffi_export]
+pub fn loom_mix_end(mode: u32, linear: bool, opacity: f32) -> bool {
+    stage(|s| {
+        let blend = Blend::new(mode, linear);
+        s.close(opacity, |_| blend.map(|blend| Group::Mix(blend, opacity)))
     })
 }
 
@@ -168,7 +193,7 @@ pub fn loom_round_end(x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, c: f32, d:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{STAGE, begin, loom_blend, loom_clip_pop, loom_clip_push, loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad, reset};
+    use super::super::{STAGE, begin, loom_blend, loom_clip_pop, loom_clip_push, loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad, loom_specks, reset};
     use crate::desktop::media::tests::exclusive;
 
     fn start() {
@@ -243,6 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn a_mix_takes_a_view_without_overlaps_and_refuses_another_mix() {
+        let _guard = exclusive();
+        reset();
+        start();
+        assert!(loom_fade_begin());
+        block(10., 10.);
+        assert!(loom_mix_end(1, false, 1.));
+        let mix = Group::Mix(Blend::new(1, false).unwrap(), 1.);
+        assert_eq!(groups().iter().map(|group| group.1).collect::<Vec<_>>(), [Group::Keep { clears: true }, mix]);
+        for (mode, opacity) in [(0, 1.), (1, 0.)] {
+            assert!(loom_fade_begin());
+            square(10., 10.);
+            assert!(!loom_mix_end(mode, false, opacity));
+        }
+        assert!(loom_fade_begin());
+        assert!(loom_fade_begin());
+        square(10., 10.);
+        assert!(loom_mix_end(1, false, 1.));
+        assert!(!loom_mix_end(1, false, 1.));
+        assert_eq!(count(), 3);
+        reset();
+    }
+
+    #[test]
     fn a_round_clip_cuts_only_what_reaches_a_corner() {
         let _guard = exclusive();
         reset();
@@ -268,6 +317,26 @@ mod tests {
     }
 
     #[test]
+    fn specks_overlap_like_single_quads() {
+        let _guard = exclusive();
+        let row = |count: usize, step: f32| (0..count).map(|i| LoomSpeck { x: 5. + i as f32 * step, y: 7., w: 1., h: 1., color: 0xffffffff }).collect::<Vec<_>>();
+        for (specks, meet) in [(row(2, 3.), false), (row(2, 0.5), true), (row(MAX_COMPARED, 3.), false), (row(MAX_COMPARED + 1, 3.), true)] {
+            let whole = |record: &dyn Fn()| {
+                reset();
+                start();
+                record();
+                STAGE.with_borrow(|s| covered(&s.frame.items).filter(|covered| covered.1).map(|covered| covered.0))
+            };
+            let single = whole(&|| for s in &specks {
+                loom_quad(s.x, s.y, s.w, s.h, 0., 0., 0., 0., s.color, 0., 0);
+            });
+            assert_eq!(single.is_some(), meet);
+            assert_eq!(whole(&|| loom_specks(specks.as_slice().into())), single);
+        }
+        reset();
+    }
+
+    #[test]
     fn nested_layers_stop_at_the_deepest_level() {
         let _guard = exclusive();
         reset();
@@ -283,8 +352,30 @@ mod tests {
 #[cfg(all(test, feature = "capture"))]
 mod shots {
     use super::*;
-    use super::super::{loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad};
+    use super::super::{loom_blend, loom_path_begin, loom_path_close, loom_path_fill, loom_path_line, loom_path_move, loom_quad};
     use crate::desktop::blend::capture::{near, quad, shot};
+
+    #[test]
+    fn a_view_is_mixed_like_a_box() {
+        fn base() {
+            quad(0., 0., 60., 0xffcc00ff);
+        }
+        let boxed = shot("mixed-box", 60., || {
+            base();
+            loom_blend(1, true);
+            quad(10., 10., 40., 0x00a0ff80);
+        });
+        let whole = shot("mixed-view", 60., || {
+            base();
+            assert!(loom_fade_begin());
+            quad(10., 10., 40., 0xff0000ff);
+            quad(10., 10., 40., 0x00a0ffff);
+            assert!(loom_mix_end(1, true, 128. / 255.));
+        });
+        let most = boxed.pixels().zip(whole.pixels()).flat_map(|(a, b)| a.0.into_iter().zip(b.0)).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+        assert!(most <= 3, "{most}");
+        near(&whole, 5., 5., 0xffcc00, 1).unwrap();
+    }
 
     #[test]
     fn a_faded_view_hides_what_its_parts_cover_under_a_round_clip() {

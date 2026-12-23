@@ -16,8 +16,8 @@ struct TextSelection {
         range = anchor
     }
 
-    init(_ element: Element, _ text: String, _ range: Range<Int>) {
-        (self.element, self.text, unit, anchor, self.range) = (element, text, .character, range, range)
+    init(_ element: Element, _ text: String, _ range: Range<Int>, by unit: Unit = .character) {
+        (self.element, self.text, self.unit, anchor, self.range) = (element, text, unit, range, range)
     }
 
     mutating func extend(to offset: Int) {
@@ -69,14 +69,21 @@ extension Typesetter {
             return Double(p.x) >= lead && Double(p.x) <= lead + block.widths[line]
         }
 
+        func span(of link: Mark) -> Range<Int> {
+            let parts = link.start < link.end ? content.marks.filter { $0.link == link.link } : []
+            let end = parts.reduce(link.end) { $1.start == $0 ? $1.end : $0 }
+            return parts.reversed().reduce(link.start) { $1.end == $0 ? $1.start : $0 }..<end
+        }
+
         private func line(_ p: CGPoint) -> Int { block.line(at: Double(p.y - origin.y)) }
 
         func offset(_ p: CGPoint, under: Bool = false) -> Int {
             guard block.lines > 0 else { return 0 }
             let line = line(p), x = Double(p.x - origin.x) - block.lead(line, width: width, align: align)
             let nearest = max(block.start(line), min(block.end(line), block.byte(line, x)))
-            guard under, nearest > block.start(line), block.x(line, nearest) > x || nearest == block.end(line) else { return nearest }
-            return nearest - 1
+            guard under, nearest > block.start(line) else { return nearest }
+            let bytes = text.utf8, before = bytes.distance(from: bytes.startIndex, to: text.index(before: bytes.index(bytes.startIndex, offsetBy: nearest)))
+            return nearest == block.end(line) || block.covers(line, before..<nearest, x) ? before : nearest
         }
 
         var backgrounds: [(figure: LoomBackgroundFigure, color: Ink)] {
