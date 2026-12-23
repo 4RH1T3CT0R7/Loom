@@ -218,6 +218,12 @@ final class TextBlock {
         return (Double(extent.left), Double(extent.right), Double(extent.gap))
     }
 
+    func covers(_ line: Int, _ bytes: Range<Int>, _ x: Double) -> Bool {
+        guard runsRightToLeft else { return x >= self.x(line, bytes.lowerBound) && x < self.x(line, bytes.upperBound) }
+        let edges = extent(line, bytes)
+        return x >= edges.left && x < edges.right
+    }
+
     private func rect(_ line: Int, _ bytes: Range<Int>, lineEnd: Int, at: CGPoint) -> CGRect {
         let edges = runsRightToLeft ? extent(line, bytes) : nil
         let left = edges?.left ?? x(line, bytes.lowerBound), right = min(widths[line], edges?.right ?? (bytes.upperBound == lineEnd ? widths[line] : x(line, bytes.upperBound)))
@@ -429,6 +435,15 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
         return (made.size, made.lines)
     }
 
+    func richPlaced(_ spans: Value, style: FontSpec = .init(), ink: Ink, width: Double, lines: Int) -> Placed {
+        let rich = LoomSpans.parse(spans), face = palette.face(style)
+        let content = rich.runs.isEmpty
+            ? Content(spans: [Span(text: rich.string.isEmpty ? "\u{200b}" : rich.string, face: face, ink: ink)], marks: [])
+            : content(rich, style, ink, 0, kern: 0, link: nil, shown: 1)
+        let block = block(Key(spans: content.spans, width: width, limit: lines, base: face))
+        return Placed(content: content, block: block, align: .start, width: Double(block.size.width), origin: .zero)
+    }
+
     func badge(_ value: Value) -> Placed? {
         let rich = LoomSpans.parse(value.asString == nil ? value : .list([.record(["text": value])]))
         guard !rich.string.isEmpty else { return nil }
@@ -519,13 +534,22 @@ final class Typesetter: TextMeasurer, LoomSpanTextLayout {
     func links(_ e: Element) -> [(text: String, target: String, frame: CGRect)] {
         let content = content(e)
         guard content.hasLinks else { return [] }
+        var links: [(target: String, range: Range<Int>)] = []
+        for mark in content.marks {
+            guard let target = mark.link else { continue }
+            if let last = links.last, last.range.upperBound == mark.start, last.target.utf8.elementsEqual(target.utf8) {
+                links[links.count - 1].range = last.range.lowerBound..<mark.end
+            } else {
+                links.append((target, mark.start..<mark.end))
+            }
+        }
         let layout = placed(e, content: content)
         let bytes = Array(layout.text.utf8)
-        return layout.headers + content.marks.compactMap { mark in
-            guard let target = mark.link, mark.end <= bytes.count else { return nil }
-            let frame = layout.rects(mark.start..<mark.end).reduce(CGRect.null) { $0.union($1) }
+        return layout.headers + links.compactMap { target, range in
+            guard range.upperBound <= bytes.count else { return nil }
+            let frame = layout.rects(range).reduce(CGRect.null) { $0.union($1) }
             guard !frame.isNull else { return nil }
-            return (String(decoding: bytes[mark.start..<mark.end], as: UTF8.self), target, frame)
+            return (String(decoding: bytes[range], as: UTF8.self), target, frame)
         }
     }
 

@@ -208,6 +208,7 @@ void loom_round_begin(void);
 void loom_round_end(float x, float y, float w, float h, float tl, float tr, float br, float bl, bool smooth);
 bool loom_fade_begin(void);
 bool loom_fade_end(float opacity);
+bool loom_mix_end(uint32_t mode, bool linear, float opacity);
 void loom_shade_begin(void);
 bool loom_shade_end(float dx, float dy, float sigma, uint32_t color);
 bool loom_turn_begin(void);
@@ -218,6 +219,11 @@ void loom_bend_begin(void);
 bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas);
 static inline bool loom_bend_finish(float height, float fade, float above, const float *_Nonnull geometry, size_t count, const float *_Nonnull alphas, size_t stops) {
     return loom_bend_end(height, fade, above, (LoomBendValues){geometry, count}, (LoomBendValues){alphas, stops});
+}
+void loom_effect_begin(float x, float y, float w, float h, float reach);
+bool loom_effect_end(uint32_t kind, float time, float x, float y, float w, float h, float across, float down, LoomBendValues starts, uint32_t columns);
+static inline bool loom_effect_finish(uint32_t kind, float time, float x, float y, float w, float h, float across, float down, const float *_Nonnull starts, size_t count, uint32_t columns) {
+    return loom_effect_end(kind, time, x, y, w, h, across, down, (LoomBendValues){starts, count}, columns);
 }
 bool loom_pixels_paint(LoomPixels bgra, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity);
 static inline bool loom_pixels_draw(const uint8_t *_Nonnull data, size_t length, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) {

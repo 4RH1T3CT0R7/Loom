@@ -10,52 +10,36 @@ struct LoomGlassStretch: Equatable {
     static let identity = LoomGlassStretch(scaleX: 1, scaleY: 1, tx: 0, ty: 0)
 }
 
-enum LoomGlassPressAnswer {
-    case glass(Element)
-    case outside
-    case nobody
-}
+extension LoomGlassTouchPlan {
+    static let barLiftDuration = 0.45
 
-enum LoomGlassTouchPlan {
-    private static func field(_ v: Value, _ name: String) -> Value? {
-        if case let .record(r) = v { return r[name] }
-        return nil
-    }
+    static func barLift(height: Double) -> Double { 16 - 12 * min(1, max(0, (height - 44) / 116)) }
 
-    static func isInteractive(_ e: Element) -> Bool {
-        let v = e.style.backdrop
-        guard field(v, "material")?.text == "glass" else { return false }
-        return field(v, "interactive")?.isTruthy ?? false
-    }
-
-    static func target(_ e: Element) -> Element? {
-        var c: Element? = e
-        while let x = c {
-            if isInteractive(x) { return x }
-            c = x.parent
+    static func barStretch(size: CGSize, start: CGPoint, point: CGPoint) -> LoomGlassStretch {
+        let width = max(1, Double(size.width)), height = max(1, Double(size.height))
+        let limit = 6000 + 18000 * min(1, max(0, (min(width, height) - 44) / 116))
+        let lift = 1 + barLift(height: height) / max(width, height)
+        func pull(_ start: Double, _ point: Double, _ side: Double) -> Double {
+            let inside = abs(min(side, max(0, point)) - start)
+            return (inside / 4 + abs(point - start) - inside) / limit
         }
-        return ancestorPressed(e)
+        let x = pull(Double(start.x), Double(point.x), width), y = pull(Double(start.y), Double(point.y), height)
+        return LoomGlassStretch(scaleX: lift + x - y, scaleY: lift - x + y, tx: (point.x < start.x ? -x : x) * width, ty: (point.y < start.y ? -y : y) * height)
     }
 
-    static func answer(to e: Element) -> LoomGlassPressAnswer {
-        guard !e.style.disabled else { return .nobody }
-        guard let glass = target(e) else { return .outside }
-        return glass.style.disabled ? .nobody : .glass(glass)
+    static func barGlow(height: Double) -> MetalGlassPress {
+        let p = min(1, max(0, (height - 44) / 116))
+        var glow = MetalGlassPress(pressedScale: 1, glowLevel: 0.3 - 0.1 * p, bigGlowLevel: 1 - p)
+        glow.glowBaseSize = 1.5 * height
+        glow.glowLimit = 1
+        return glow
     }
 
-    static func ancestorPressed(_ e: Element) -> Element? {
-        for child in e.children {
-            if isInteractive(child), field(child.style.backdrop, "ancestorPress")?.isTruthy == true { return child }
-            if child.kind.isTransparent, let found = ancestorPressed(child) { return found }
-        }
-        return nil
-    }
-
-    static func stretch(size: CGSize, tracking: Bool, delta: CGPoint) -> LoomGlassStretch {
+    static func stretch(size: CGSize, tracking: Bool, delta: CGPoint, lift: Double = 4) -> LoomGlassStretch {
         let width = max(1, Double(size.width)), height = max(1, Double(size.height))
         let aspect = width / height
         guard tracking else { return .identity }
-        let base = 1 + 4 / (width < height ? height : width)
+        let base = 1 + lift / (width < height ? height : width)
         let x = Double(delta.x) / aspect
         let y = Double(delta.y)
         let length = (x * x + y * y).squareRoot()

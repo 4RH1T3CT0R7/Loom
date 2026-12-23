@@ -283,6 +283,8 @@ final class LoomLensLayers {
     private(set) var surface: LoomLensSurface?
     private var restingBackdrop: LoomLensRestingBackdrop?
     private var cleanup: DispatchWorkItem?
+    private weak var items: CALayer?
+    private var picked = false
 
     static func plain() -> CALayer {
         let l = CALayer()
@@ -318,6 +320,12 @@ final class LoomLensLayers {
     var currentFrame: CGRect? { stage.state?.frame }
     var currentProgress: CGFloat? { stage.state?.progress }
 
+    func raise(over items: CALayer, picked: Bool = false) {
+        self.items = items
+        self.picked = picked
+        metal?.raise(over: items, picked: picked)
+    }
+
     func layoutHost(_ bounds: CGRect) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -333,6 +341,7 @@ final class LoomLensLayers {
             reset()
             return
         }
+        metal?.sources = sources
         guard let change = stage.advance(to: next) else { return }
         cleanup?.cancel()
         cleanup = nil
@@ -343,6 +352,8 @@ final class LoomLensLayers {
             let lens = metal ?? LoomMetalLens(in: surfaceHost)
             if metal == nil {
                 metal = lens
+                lens.sources = sources
+                if let items { lens.raise(over: items, picked: picked) }
                 surfaceHost.frame = bounds
                 lens.update(frame: change.openingFrame, progress: change.openingProgress, scale: next.scale, restingTint: restingTint, animation: .immediate)
             }

@@ -28,6 +28,66 @@ final class GlassLensMotionTests: XCTestCase {
         XCTAssertEqual(GlassLensMotion.spring(centerDelta: 0, from: 0.5, to: 0.5), .move)
     }
 
+    private let big = CGSize(width: 94.6667, height: 70)
+
+    private func shape(_ flex: GlassLensFlex, at time: Double) -> (width: Double, height: Double, shift: Double) {
+        let frame = flex.apply(to: CGRect(x: -50, y: -50, width: 100, height: 100), at: time)
+        XCTAssertEqual(Double(frame.midY), 0, accuracy: 1e-9)
+        return (Double(frame.width) / 100, Double(frame.height) / 100, Double(frame.midX))
+    }
+
+    func testALensFollowsTheShapesRecordedFromApple() {
+        let centers = [248.33, 237.33, 224.85, 210.64, 196.08, 182.11, 169.29], widths = [1, 1.0055, 1.0194, 1.0385, 1.0605, 1.0838, 1.1061]
+        let heights = [1, 0.9926, 0.9738, 0.9479, 0.9181, 0.8867, 0.8556], shifts = [0, -0.26, -0.93, -1.89, -3.04, -4.3, -5.55]
+        var flex = GlassLensFlex()
+        for (index, center) in centers.enumerated() {
+            let time = Double(index) / 60, now = shape(flex, at: time)
+            XCTAssertEqual(now.width, widths[index], accuracy: 0.0005)
+            XCTAssertEqual(now.height, heights[index], accuracy: 0.0005)
+            XCTAssertEqual(now.shift, shifts[index], accuracy: 0.02)
+            flex.follow(center + now.shift, from: 111.67, size: big, lifted: true, at: time, period: 1.0 / 60)
+        }
+    }
+
+    func testThePushPastALimitGrowsSlowerAndStopsAThirdOfTheRangeBeyondIt() {
+        let range = 0.75...1.15
+        XCTAssertEqual(GlassLensFlex.soft(1.1, in: range), 1.1)
+        XCTAssertEqual(GlassLensFlex.soft(100, in: range), 1.15 + 0.4 / 3, accuracy: 1e-9)
+        XCTAssertEqual(GlassLensFlex.soft(-100, in: range), 0.75 - 0.4 / 3, accuracy: 1e-9)
+        XCTAssertLessThan(GlassLensFlex.soft(1.2, in: range), 1.18)
+    }
+
+    func testALensMovedByCodeKeepsItsShape() {
+        var flex = GlassLensFlex()
+        for frame in 0..<30 { flex.follow(Double(frame * frame), from: 0, size: big, lifted: false, at: Double(frame) / 60, period: 1.0 / 60) }
+        let end = shape(flex, at: 0.5)
+        XCTAssertEqual([end.width, end.height, end.shift], [1, 1, 0])
+        XCTAssertTrue(flex.isSettled(at: 0.5))
+    }
+
+    func testTheSquashDiesOutOnceTheLensStops() {
+        var flex = GlassLensFlex()
+        for frame in 0..<12 { flex.follow(Double(frame * 12), from: 140, size: big, lifted: true, at: Double(frame) / 60, period: 1.0 / 60) }
+        XCTAssertFalse(flex.isSettled(at: 0.2))
+        for frame in 12..<150 { flex.follow(140, from: 140, size: big, lifted: frame < 30, at: Double(frame) / 60, period: 1.0 / 60) }
+        XCTAssertTrue(flex.isSettled(at: 2.5))
+        XCTAssertEqual(shape(flex, at: 2.5).width, 1, accuracy: 0.001)
+    }
+
+    func testTheBarStretchesAQuarterAsMuchInsideAsBeyondItsEdge() {
+        let size = CGSize(width: 354, height: 62), start = CGPoint(x: 317, y: 31)
+        let rest = LoomGlassTouchPlan.barStretch(size: size, start: start, point: start)
+        XCTAssertEqual(rest.scaleX, 1 + LoomGlassTouchPlan.barLift(height: 62) / 354, accuracy: 1e-9)
+        XCTAssertEqual([rest.scaleY, rest.tx, rest.ty], [rest.scaleX, 0, 0])
+        let inside = LoomGlassTouchPlan.barStretch(size: size, start: start, point: CGPoint(x: 249, y: 31))
+        XCTAssertEqual(inside.scaleX - rest.scaleX, 0.0019, accuracy: 0.0001)
+        XCTAssertEqual(inside.scaleY - rest.scaleY, -0.0019, accuracy: 0.0001)
+        XCTAssertEqual(inside.tx, -0.68, accuracy: 0.02)
+        let edge = LoomGlassTouchPlan.barStretch(size: size, start: start, point: CGPoint(x: 0, y: 31))
+        let beyond = LoomGlassTouchPlan.barStretch(size: size, start: start, point: CGPoint(x: -68, y: 31))
+        XCTAssertEqual(beyond.tx - edge.tx, 4 * inside.tx, accuracy: 1e-9)
+    }
+
     private typealias Grid = MetalGlassSegmentedLens.FrameGrid
 
     private let rest = CGRect(x: 10, y: 4, width: 40, height: 20), lifted = CGRect(x: 2, y: -4, width: 56, height: 36)
@@ -109,5 +169,47 @@ final class GlassLensMotionTests: XCTestCase {
         springs.startQueued(replaying: false, grid: nil, timerTime: 3)
         XCTAssertEqual(springs.frame(at: 3, grid: nil).minX, rest.minX, accuracy: 0.5)
         XCTAssertTrue(springs.isSettled(at: 20))
+    }
+
+    func testATabTapStaysLiftedAndDropsTheSizeBeforeTheOptics() {
+        var springs = LoomGlassLensSprings()
+        springs.followsTabs = true
+        let rest = CGRect(x: 0, y: 4, width: 70, height: 40), next = rest.offsetBy(dx: 140, dy: 0)
+        springs.place(rest, progress: 0)
+        func start() { springs.startQueued(replaying: true, grid: nil, timerTime: nil) }
+        springs.move(to: next.insetBy(dx: -8, dy: -8), progress: 1, receipt: 10)
+        start()
+        springs.move(to: next, progress: 0, receipt: 10.06)
+        start()
+        XCTAssertGreaterThan(springs.progress(at: 10.21, grid: nil), 0.9)
+        XCTAssertEqual(springs.optics(at: 10.4, grid: nil), 0.4, accuracy: 0.4)
+        XCTAssertGreaterThan(springs.optics(at: 10.4, grid: nil), springs.progress(at: 10.4, grid: nil) + 0.05)
+        XCTAssertEqual(springs.frame(at: 12, grid: nil).midX, next.midX, accuracy: 0.01)
+        XCTAssertTrue(springs.isSettled(at: 13))
+    }
+}
+
+final class TabGroupStretchTests: XCTestCase {
+    func testABarThatCanReorderStretchesOnlyWhereAskedAndNeverWithoutTheOption() {
+        for elastic in [false, true] {
+            for asked in [false, true] {
+                var state = LoomTabGroupState(elastic: elastic)
+                state.stretchesUntilReorder = asked
+                state.apply(.init(.record(["reorder": .bool(true)])), .init())
+                XCTAssertEqual(state.stretches, elastic && asked)
+                state.apply(.init(.record(["reorder": .bool(false)])), .init())
+                XCTAssertEqual(state.stretches, elastic)
+            }
+        }
+    }
+
+    func testBarGlowFollowsApplesLevelsForItsHeight() {
+        for (height, big, little, side) in [(62.0, 0.8448, 0.2845, 93.0), (51, 0.9397, 0.294, 76.5), (27, 1, 0.3, 40.5)] {
+            let glow = LoomGlassTouchPlan.barGlow(height: height)
+            XCTAssertEqual(glow.bigGlowLevel, big, accuracy: 1e-4)
+            XCTAssertEqual(glow.glowLevel, little, accuracy: 1e-4)
+            XCTAssertEqual(glow.glowBaseSize, side)
+            XCTAssertEqual(glow.glowLimit, 1)
+        }
     }
 }
