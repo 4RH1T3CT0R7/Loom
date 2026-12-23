@@ -34,4 +34,14 @@ final class ImageShotTests: XCTestCase {
         XCTAssertNotEqual(try drawn("red", "stretch"), try drawn("red", "fit"))
         XCTAssertEqual(try drawn("red", "stretch"), try drawn("loose", "stretch"))
     }
+
+    func testATransparentTintHidesABitmap() throws {
+        func drawn(_ modifier: String) throws -> Data { try shot("Image(\"photo\")\(modifier).frame(width: 40, height: 40)") }
+        let empty = try drawn(".hidden(true)")
+        XCTAssertNotEqual(try drawn(""), empty)
+        for blur in ["", ".blur(4)"] {
+            XCTAssertNotEqual(try drawn(".tint(.red)" + blur), empty, blur)
+            XCTAssertEqual(try drawn(".tint(.red, opacity: 0)" + blur), empty, blur)
+        }
+    }
 }
