@@ -1,7 +1,7 @@
 use std::{
     ffi::c_void,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    ptr::null_mut,
+    ptr::{null_mut, with_exposed_provenance_mut},
     sync::{Arc, OnceLock},
     thread::{Builder, JoinHandle},
 };
@@ -32,14 +32,7 @@ const SETTINGS: [GUID; 2] = [GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REM
 
 type Changed = extern "C" fn();
 
-struct Recipient(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS);
-
-unsafe impl Sync for Recipient {}
-
-static RECIPIENT: Recipient = Recipient(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
-    Callback: Some(power_changed),
-    Context: null_mut(),
-});
+static RECIPIENT: OnceLock<usize> = OnceLock::new();
 static POWER_CHANGED: OnceLock<Changed> = OnceLock::new();
 
 extern "system" fn power_changed(_: *const c_void, _: u32, _: *const c_void) -> u32 {
@@ -54,7 +47,14 @@ pub struct PowerWatch(Vec<HPOWERNOTIFY>);
 impl PowerWatch {
     pub fn new(changed: Changed) -> Self {
         POWER_CHANGED.get_or_init(|| changed);
-        let recipient = HANDLE((&raw const RECIPIENT.0).cast_mut().cast());
+        let recipient = *RECIPIENT.get_or_init(|| {
+            let parameters = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+                Callback: Some(power_changed),
+                Context: null_mut(),
+            };
+            Box::into_raw(Box::new(parameters)).expose_provenance()
+        });
+        let recipient = HANDLE(with_exposed_provenance_mut(recipient));
         let register = |setting: &GUID| {
             let mut handle = null_mut();
             let error = unsafe {
