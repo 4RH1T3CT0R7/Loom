@@ -1190,8 +1190,10 @@ final class Screen: LoomRuntimeDelegate, LoomFrameDriver {
             drag = e
             scrubbed = nil
             if let slider = VerticalSlider(e) {
-                let held = slider.length > 0 && slider.knob(at: SliderBar.fraction(e), scale: painter.scale).contains(local)
-                knobGrab = held ? p : nil
+                knobGrab = nil
+                #if !os(Android)
+                if slider.length > 0, slider.knob(at: SliderBar.fraction(e), scale: painter.scale).contains(local) { knobGrab = p }
+                #endif
                 return
             }
             if SeekBar.takes(e) {

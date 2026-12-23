@@ -60,6 +60,13 @@ final class VerticalSliderTests: XCTestCase {
         check([2])
     }
 
+    func testAClickBetweenTwoStepsTakesTheOneMacOSTakes() throws {
+        let screen = try open("HStack(spacing: 0) { Slider(value: $v, min: 0, max: 10, step: 1, vertical: true)\(frame).onChange { emit(\"v\", newValue) }; Spacer() }", value: 0)
+        screen.down(point(41), button: 0, clicks: 1, modifiers: 0)
+        screen.up(point(41), button: 0, clicks: 1, modifiers: 0)
+        check([7])
+    }
+
     func testTheWheelMovesTheSliderAndNotThePageUnderIt() throws {
         let screen = try open("""
         ScrollView { VStack(spacing: 0, alignment: .leading) {

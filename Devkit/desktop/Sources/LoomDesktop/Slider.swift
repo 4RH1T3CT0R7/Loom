@@ -19,7 +19,7 @@ struct VerticalSlider {
 
     func knob(at fraction: CGFloat, scale: CGFloat) -> CGRect {
         let side = content.width, device = max(1, scale)
-        return CGRect(x: LoomLinearGeometry.floor(content.minX, scale), y: ((content.minY + (1 - fraction) * length) * device).rounded() / device, width: side, height: side)
+        return CGRect(x: LoomLinearGeometry.floor(content.midX - side / 2, scale), y: ((top - side / 2 + (1 - fraction) * length) * device).rounded() / device, width: side, height: side)
     }
 
     func nudged(_ fraction: Double, by points: CGFloat) -> Double? {
@@ -29,7 +29,10 @@ struct VerticalSlider {
     func clicked(at y: CGFloat, step: Double?, span: Double) -> Double? {
         guard length > 0 else { return nil }
         var fromTop = Double((y - top) / length)
-        if let step, step > 0, span > 0 { fromTop = (fromTop * span / step).rounded() * step / span }
+        if let step, step > 0, span > 0 {
+            let unit = step / span
+            fromTop = (fromTop / unit).rounded() * unit
+        }
         return max(0, min(1, 1 - fromTop))
     }
 }
