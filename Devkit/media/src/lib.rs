@@ -190,6 +190,9 @@ impl Media {
     }
 
     fn duration_seconds(&self) -> f64 {
+        if self.starts.len() == 1 {
+            return 0.0;
+        }
         match &self.source {
             Source::Pixels(_) => self.duration as f64 / SECOND as f64,
             Source::Sticker(comp) => self.starts.len() as f64 / f64::from(comp.frame_rate),
@@ -309,10 +312,10 @@ pub fn loom_media_clock(id: u64, elapsed_seconds: f64, repeat: bool) -> f64 {
     let Some(media) = get(id) else {
         return 0.0;
     };
-    if media.duration == 0 || !elapsed_seconds.is_finite() || elapsed_seconds <= 0.0 {
+    let duration = media.duration_seconds();
+    if duration == 0.0 || !elapsed_seconds.is_finite() || elapsed_seconds <= 0.0 {
         return 0.0;
     }
-    let duration = media.duration_seconds();
     if !repeat {
         return elapsed_seconds.min(duration);
     }
@@ -330,7 +333,7 @@ pub fn loom_media_take_still(id: u64) -> Option<(u32, u32, Vec<u8>)> {
     let still = registry
         .items
         .get(&id)
-        .is_some_and(|m| m.duration == 0 && matches!(m.source, Source::Pixels(_)));
+        .is_some_and(|m| m.duration_seconds() == 0.0 && matches!(m.source, Source::Pixels(_)));
     if !still {
         return None;
     }

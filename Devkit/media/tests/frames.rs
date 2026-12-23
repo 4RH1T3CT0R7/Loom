@@ -317,3 +317,20 @@ fn a_video_with_wide_pixels_keeps_its_display_shape() {
         loom_media_close(id);
     }
 }
+
+#[test]
+fn a_gif_with_one_frame_is_a_still_image() {
+    let mut data = Vec::new();
+    let picture = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
+    let delay = image::Delay::from_numer_denom_ms(100, 1);
+    image::codecs::gif::GifEncoder::new(&mut data)
+        .encode_frame(image::Frame::from_parts(picture, 0, 0, delay))
+        .unwrap();
+    let id = loom_media_open_bytes(data.as_slice().into());
+    assert_eq!(loom_media_frame_count(id), 1);
+    assert_eq!(loom_media_duration(id), 0.0);
+    assert_eq!(loom_media_clock(id, 5.0, true), 0.0);
+    assert_eq!(loom_media_clock(id, 5.0, false), 0.0);
+    assert_eq!(loom_media_take_still(id), Some((2, 2, [255, 0, 0, 255].repeat(4))));
+    loom_media_close(id);
+}
