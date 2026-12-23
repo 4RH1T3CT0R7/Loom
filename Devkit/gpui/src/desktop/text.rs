@@ -49,6 +49,40 @@ struct Segment {
     layout: Option<Arc<LineLayout>>,
     styles: Vec<(usize, Style)>,
     gaps: Vec<Gap>,
+    clusters: Vec<Cluster>,
+}
+
+struct Cluster {
+    index: usize,
+    left: f32,
+    right: f32,
+    backward: bool,
+}
+
+impl Cluster {
+    fn all(layout: &LineLayout, text: &str) -> Vec<Self> {
+        let mut clusters: Vec<Self> = vec![];
+        for glyph in layout.runs.iter().flat_map(|r| r.glyphs.iter()) {
+            if clusters.last().is_none_or(|last| last.index != glyph.index) {
+                let left = glyph.position.x.into();
+                if let Some(last) = clusters.last_mut() {
+                    last.right = left;
+                }
+                clusters.push(Self { index: glyph.index, left, right: layout.width.into(), backward: false });
+            }
+        }
+        clusters.sort_by_key(|cluster| cluster.index);
+        let touches = |a: f32, b: f32| (a - b).abs() < 0.01;
+        for i in 0..clusters.len() {
+            let Some(first) = text.get(clusters[i].index..).and_then(|rest| rest.chars().next()) else { continue };
+            clusters[i].backward = if first.is_alphanumeric() {
+                first.is_alphabetic() && right_to_left(first.encode_utf8(&mut [0; 4]))
+            } else {
+                clusters.get(i + 1).is_some_and(|next| touches(next.right, clusters[i].left)) || i > 0 && touches(clusters[i - 1].left, clusters[i].right)
+            };
+        }
+        clusters
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -251,7 +285,7 @@ impl Shaper<'_> {
             if let Some(width) = first.attachment {
                 let gaps = vec![Gap { glyph: 1, end: end - start, width: first.gap }];
                 let width = width + first.gap;
-                segments.push(Segment { x, width, start, len: end - start, text: SharedString::default(), layout: None, styles: vec![], gaps });
+                segments.push(Segment { x, width, start, len: end - start, text: SharedString::default(), layout: None, styles: vec![], gaps, clusters: vec![] });
                 x += width;
                 i += 1;
                 continue;
@@ -495,7 +529,8 @@ fn placed(x: f32, text: &str, start: usize, mut layout: Arc<LineLayout>, styles:
     if !gaps.is_empty() {
         layout = Arc::new(parted(&layout, &gaps));
     }
-    Segment { x, width: layout.width.into(), start, len: text.len(), text: SharedString::from(text), layout: Some(layout), styles, gaps }
+    let clusters = if right_to_left(text) { Cluster::all(&layout, text) } else { vec![] };
+    Segment { x, width: layout.width.into(), start, len: text.len(), text: SharedString::from(text), layout: Some(layout), styles, gaps, clusters }
 }
 
 fn letter_starts(text: &str) -> impl Fn(usize) -> usize {
@@ -620,7 +655,7 @@ impl Line {
                 }
             }
         }
-        let pad = max_size * 2.0;
+        let pad = max_size * REACH;
         Self {
             row,
             width,
@@ -688,15 +723,11 @@ impl Line {
 
     fn x(&self, index: usize) -> f32 {
         for s in &self.segments {
-            if index >= s.start + s.len {
-                continue;
+            if index < s.start + s.len {
+                return s.x + s.offset(index.saturating_sub(s.start));
             }
-            if index <= s.start {
-                return s.x;
-            }
-            return s.x + s.offset(index - s.start);
         }
-        self.segments.last().map_or(0., |s| s.x + s.width)
+        self.segments.last().map_or(0., |s| s.x + s.offset(s.len))
     }
 
     fn index(&self, x: f32) -> usize {
@@ -706,6 +737,9 @@ impl Line {
                 let Some(layout) = &s.layout else {
                     return if local * 2. < s.width { s.start } else { s.start + s.len };
                 };
+                if !s.clusters.is_empty() {
+                    return s.start + s.nearest(local).min(s.len);
+                }
                 let index = layout.index_for_x(px(local)).and_then(|glyph| s.ligature(glyph + 1)).map(|ligature| ligature.index(local));
                 return s.start + index.unwrap_or_else(|| layout.closest_index_for_x(px(local))).min(s.len);
             }
@@ -737,8 +771,21 @@ impl Ligature {
 
 impl Segment {
     fn offset(&self, index: usize) -> f32 {
-        let Some(layout) = &self.layout else { return 0. };
+        if let Some(cluster) = self.clusters.get(self.clusters.partition_point(|c| c.index <= index).saturating_sub(1)) {
+            return if (index >= self.len) == cluster.backward { cluster.left } else { cluster.right };
+        }
+        if index >= self.len {
+            return self.width;
+        }
+        let Some(layout) = self.layout.as_ref().filter(|_| index > 0) else { return 0. };
         self.ligature(index).map_or_else(|| layout.x_for_index(index).into(), |ligature| ligature.x(index))
+    }
+
+    fn nearest(&self, x: f32) -> usize {
+        let away = |c: &Cluster| (c.left - x).max(x - c.right).max(0.);
+        let Some((at, cluster)) = self.clusters.iter().enumerate().min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b))) else { return 0 };
+        let begins = (x < (cluster.left + cluster.right) / 2.) != cluster.backward;
+        if begins { cluster.index } else { self.clusters.get(at + 1).map_or(self.len, |next| next.index) }
     }
 
     fn ligature(&self, index: usize) -> Option<Ligature> {
@@ -866,6 +913,14 @@ impl Block {
     }
 }
 
+const REACH: f32 = 2.;
+
+fn boxed([left, top, right, bottom]: [f32; 4], x: f32, baseline: f32, scale: f32) -> Bounds<Pixels> {
+    let at = |v: f32, w: f32| point(px(x + v * scale), px(baseline + w * scale));
+    let (a, b) = (at(left, top), at(right, bottom));
+    Bounds::from_corners(a.min(&b), a.max(&b))
+}
+
 pub enum Mark {
     Rect(Bounds<Pixels>, Hsla),
     Glyph { origin: [f32; 2], font_id: FontId, glyph_id: GlyphId, size: Pixels, color: Hsla },
@@ -914,27 +969,29 @@ impl Block {
         Some(marks)
     }
 
+    fn drawn_line(&self, line: usize) -> Option<(&Line, &[Segment])> {
+        self.drawing(line).map(|(line, segments, _)| (line, segments)).filter(|(_, segments)| segments.iter().any(|s| s.layout.is_some()))
+    }
+
+    pub fn area(&self, line: usize, x: f32, baseline: f32, scale: f32) -> Option<Bounds<Pixels>> {
+        let (line, _) = self.drawn_line(line)?;
+        let (top, bottom) = (line.reach_top.min(-self.ascent * 1.5), line.reach_bottom.max(self.descent * 1.5));
+        Some(boxed([line.reach_left, top, line.reach_right, bottom], x, baseline, scale))
+    }
+
+    pub fn ink(&self, line: usize, x: f32, baseline: f32, scale: f32) -> Option<Bounds<Pixels>> {
+        let (line, segments) = self.drawn_line(line)?;
+        let side = segments.iter().flat_map(|s| &s.styles).map(|(_, style)| style.size).fold(0., f32::max);
+        let pad = REACH * side;
+        Some(boxed([line.reach_left + pad, line.reach_top + pad - side, line.reach_right - pad, line.reach_bottom - pad + 0.3 * side], x, baseline, scale))
+    }
+
     pub fn paint(&self, line: usize, x: f32, baseline: f32, scale: f32, opacity: f32, ink: Option<Hsla>, window: &mut Window) {
         if !(opacity > 0.) {
             return;
         }
-        let Some((line, segments, part)) = self.drawing(line) else { return };
-        if !segments.iter().any(|s| s.layout.is_some()) {
-            return;
-        }
-        let (left_a, left_b) = (x + line.reach_left * scale, x + line.reach_right * scale);
-        let (left, right) = (left_a.min(left_b), left_a.max(left_b));
-        let (top_a, top_b) = (
-            baseline + line.reach_top.min(-self.ascent * 1.5) * scale,
-            baseline + line.reach_bottom.max(self.descent * 1.5) * scale,
-        );
-        let (top, bottom) = (top_a.min(top_b), top_a.max(top_b));
-        let mask = window.content_mask().bounds;
-        if right <= f32::from(mask.left())
-            || left >= f32::from(mask.right())
-            || bottom <= f32::from(mask.top())
-            || top >= f32::from(mask.bottom())
-        {
+        let (Some(area), Some((_, segments, part))) = (self.area(line, x, baseline, scale), self.drawing(line)) else { return };
+        if !area.intersects(&window.content_mask().bounds) {
             return;
         }
         let device = window.scale_factor();
@@ -1590,6 +1647,33 @@ mod tests {
         let starts = [0].into_iter().chain(changes.iter().copied());
         let color = |i: usize| if i % 2 == 0 { rgba(0x000000ff) } else { rgba(0x3390ecff) };
         starts.zip(ends).enumerate().map(|(i, (start, end))| Span { range: start..end, style: Style { color: color(i).into(), ..style(400., 0.) } }).collect()
+    }
+
+    #[test]
+    fn the_caret_stands_where_a_right_to_left_character_begins() {
+        let (system, text) = (system(), "שלום");
+        for kern in [0., 1.5] {
+            let line = Shaper { system: &system, text, spans: &[Span { range: 0..text.len(), style: style(400., kern) }] }.shape(0..text.len());
+            let places: Vec<f32> = text.char_indices().map(|(i, _)| i).chain([text.len()]).map(|i| line.x(i)).collect();
+            assert!((places[0] - line.width).abs() < 1. && places[4].abs() < 1., "{places:?} in {}", line.width);
+            assert!(places.windows(2).all(|pair| pair[1] < pair[0]), "{places:?}");
+            for (i, (byte, _)) in text.char_indices().enumerate() {
+                assert_eq!(line.index((places[i] * 3. + places[i + 1]) / 4.), byte);
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_of_two_directions_has_a_caret_for_each_part() {
+        let system = system();
+        let shape = |text: &str| Shaper { system: &system, text, spans: &[Span { range: 0..text.len(), style: style(400., 0.) }] }.shape(0..text.len());
+        let line = shape("שלום abc");
+        assert!((line.x(0) - line.width).abs() < 1.);
+        assert!(line.x(9) < 1. && line.x(9) < line.x(10) && line.x(10) < line.x(11) && line.x(11) < line.x(12));
+        assert_eq!((line.index(1.), line.index(line.width - 1.)), (9, 0));
+        let line = shape("abc שלום");
+        assert_eq!(line.x(0), 0.);
+        assert!(line.x(4) > line.x(12) && line.x(12) > line.x(3));
     }
 
     #[test]
