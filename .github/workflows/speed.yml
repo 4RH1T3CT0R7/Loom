@@ -1,0 +1,57 @@
+name: speed proof-layout
+on: { push: { branches: [speed-cloud] } }
+permissions: { contents: read, actions: read }
+env: { TARGET: layout, FRAMES: 240, RUNS: 2, THREADS: "yes", GH_TOKEN: "${{ github.token }}" }
+jobs:
+  build:
+    strategy: { fail-fast: false, matrix: { include: [{"side":"base","sha":"a6fd1a0ef71de4bee9a1fc3667913692cbe7ff33","key":"speed-layout-bd6da16d4ea9d5b0"}] } }
+    name: build ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - id: have
+        run: if bash speed/fetch.sh ${{ matrix.key }}; then echo "hit=1" >> $GITHUB_OUTPUT; echo "built before"; fi
+      - if: steps.have.outputs.hit != 1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config > /dev/null
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - if: steps.have.outputs.hit != 1
+        uses: swift-actions/setup-swift@v3
+        with: { swift-version: '6.2.3' }
+      - if: steps.have.outputs.hit != 1 && env.TARGET == 'desktop'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/rust-target
+          key: speed-rust-17bfcf9dbb363b0a
+          restore-keys: speed-rust-
+      - if: steps.have.outputs.hit != 1
+        run: bash speed/build.sh ${{ matrix.sha }}
+      - if: steps.have.outputs.hit != 1
+        uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.key }}", path: bin/, retention-days: 7 }
+  count:
+    needs: build
+    strategy: { fail-fast: false, max-parallel: 6, matrix: { scene: [chat-fling-live, search-typing, media-grid-fling] } }
+    name: count ${{ matrix.scene }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: speed }
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind xvfb mesa-vulkan-drivers imagemagick libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev > /dev/null
+          valgrind --version; lscpu | grep "Model name"
+          bash speed/fetch.sh speed-layout-bd6da16d4ea9d5b0 bin/base
+          [ speed-layout-bd6da16d4ea9d5b0 = speed-layout-bd6da16d4ea9d5b0 ] || bash speed/fetch.sh speed-layout-bd6da16d4ea9d5b0 bin/head
+      - run: bash speed/count.sh ${{ matrix.scene }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "speed-proof-layout-${{ matrix.scene }}", path: out/, retention-days: 3 }
