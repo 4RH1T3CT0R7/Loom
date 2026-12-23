@@ -4,9 +4,12 @@ use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::sync::LazyLock;
 use windows::Win32::{
+    Foundation::E_INVALIDARG,
     Media::Audio::{Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender},
-    System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage},
+    System::Com::{CLSCTX_ALL, CoCreateInstance, CoIncrementMTAUsage, CoTaskMemFree as free},
+    UI::Shell::{BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN_FILESYSPATH, TSF_NORMAL},
 };
+use windows::core::{HSTRING, Result};
 
 #[link(name = "shell32")]
 unsafe extern "system" {
@@ -82,11 +85,30 @@ pub fn reveal(folder: &str, files: &[String]) -> bool {
 
 static APARTMENT: LazyLock<bool> = LazyLock::new(|| unsafe { CoIncrementMTAUsage() }.is_ok());
 
-pub fn audible() -> windows::core::Result<bool> {
+pub fn audible() -> Result<bool> {
     LazyLock::force(&APARTMENT);
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let volume: IAudioEndpointVolume = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
         Ok(!volume.GetMute()?.as_bool() && volume.GetMasterVolumeLevelScalar()? > 0.)
+    }
+}
+
+fn item(path: &str) -> Result<IShellItem> {
+    if path.split('\\').any(|name| name.ends_with(['.', ' '])) {
+        return Err(E_INVALIDARG.into());
+    }
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
+}
+
+pub fn recycle(path: &str) -> Result<String> {
+    unsafe {
+        let item = item(path)?;
+        let bin: IShellItem = SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)?;
+        let source: ITransferSource = item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;
+        let name = source.RecycleItem(&item, &bin, TSF_NORMAL.0 as u32)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = name.to_string();
+        free(Some(name.0.cast()));
+        Ok(path?)
     }
 }
