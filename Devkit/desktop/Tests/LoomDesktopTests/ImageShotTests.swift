@@ -118,6 +118,15 @@ final class ImageShotTests: XCTestCase {
         }
     }
 
+    func testAMirroredViewportImageShowsTheSamePart() throws {
+        for name in ["tile", "plate"] {
+            func scroll(_ image: String) -> String { "ScrollView { VStack(spacing: 0, alignment: .leading) { \(image) } }.fillWidth().fillHeight()" }
+            let part = "Image(\"\(name)\").contentMode(\"viewport 0 0 60 60\").frame(width: 30, height: 60)"
+            let whole = "ZStack(alignment: .leading) { Image(\"\(name)\").contentMode(\"stretch\").frame(width: 60, height: 60) }.frame(width: 30, height: 60).clip()"
+            for turn in ["", ".scale(x: -1, y: 1)", ".scale(x: 1, y: -1)"] { XCTAssertEqual(try shot(scroll(part + turn)), try shot(scroll(whole + turn)), name + turn) }
+        }
+    }
+
     func testAViewportImageKeepsItsPlaceInADraggedRow() throws {
         let steps = ["--mouse-down", "30,5", "--mouse-drag", "30,25", "--wait", "1"]
         for name in ["tile", "plate"] {

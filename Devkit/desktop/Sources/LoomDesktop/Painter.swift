@@ -1085,8 +1085,10 @@ final class Painter {
 
     private func parts(_ placement: LoomImagePlacement, of size: CGSize, in rect: CGRect, on c: Canvas) -> [(target: CGRect, picture: CGRect)] {
         guard case let .viewport(attached) = placement else { return placement.parts(of: size, in: rect) }
-        guard let viewport = c.viewport, let back = c.place.inverse else { return [(rect, rect)] }
-        return [(rect, viewport.then(back).bounds(attached))]
+        guard let scroll = c.viewport?.inverse else { return [(rect, rect)] }
+        let box = c.place.then(scroll).bounds(rect), x = rect.width / box.width, y = rect.height / box.height
+        guard box.width > 0, box.height > 0 else { return [(rect, rect)] }
+        return [(rect, CGRect(x: rect.minX - (box.minX - attached.minX) * x, y: rect.minY - (box.minY - attached.minY) * y, width: attached.width * x, height: attached.height * y))]
     }
 
     func stencil(_ id: UInt32, _ size: CGSize, _ mode: String, _ c: Canvas, _ rect: CGRect, _ ink: Ink) {
