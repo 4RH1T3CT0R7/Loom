@@ -115,6 +115,39 @@ final class GlassTests: XCTestCase {
         XCTAssertTrue(programs.allSatisfy { word($0, 0) == GlassProgram.magic })
     }
 
+    private func passes(spacing: Int, _ body: String) throws -> [CGRect] {
+        programs = []
+        _ = try screen("""
+        ZStack(alignment: .topLeading) {
+            \(body)
+        }.frame(width: 400, height: 300).glassGroup(spacing: \(spacing))
+        """)
+        return programs.map(bounds)
+    }
+
+    func testGlassOnGlassInAGroupWithoutSpacingStaysAboveItInItsOwnPass() throws {
+        let pile = """
+        \(box(10, 10, 150, 100))
+        \(box(130, 90))
+        \(box(240, 190, 150, 100))
+        """
+        XCTAssertEqual(try passes(spacing: 4, pile).count, 1)
+        let areas = try passes(spacing: 0, pile)
+        XCTAssertEqual(areas.count, 2)
+        XCTAssertTrue(areas[0].contains(CGPoint(x: 30, y: 30)) && areas[0].contains(CGPoint(x: 370, y: 270)))
+        XCTAssertTrue(areas[1].contains(CGPoint(x: 160, y: 110)))
+        XCTAssertFalse(areas[1].contains(CGPoint(x: 30, y: 30)) || areas[1].contains(CGPoint(x: 370, y: 270)))
+    }
+
+    func testAPassWithoutSpacingHoldsOnlyClearGlassOfOneLook() throws {
+        XCTAssertEqual(try passes(spacing: 0, box(20, 20) + "\n" + box(200, 20)).count, 1)
+        XCTAssertEqual(try passes(spacing: 0, box(20, 20) + "\n" + box(200, 20, 60, 40, ".glass(radius: 10, tint: [1, 0, 0, 1])")).count, 2)
+        XCTAssertEqual(try passes(spacing: 0, box(20, 20) + "\n" + box(200, 20, 120, 90)).count, 2)
+        let rect = "Rect().fill(\"#FF0000\").frame(width: 100, height: 60).offset(x: 180, y: 10)"
+        XCTAssertEqual(try passes(spacing: 0, [box(20, 20), rect, box(200, 20)].joined(separator: "\n")).count, 2)
+        XCTAssertEqual(try passes(spacing: 0, [box(20, 20), box(200, 20), rect].joined(separator: "\n")).count, 1)
+    }
+
     func testStillGlassIsBuiltOnceAndAsksForNoFrame() throws {
         let screen = try screen(page(box(100, 80, 200, 120)))
         XCTAssertEqual(screen.painter.glass.builds, 1)
@@ -197,7 +230,7 @@ final class GlassTests: XCTestCase {
     }
 
     func testInteractiveGlassWithAPressScaleOnlySwells() throws {
-        let plain = try screen(page(box(100, 80, 100, 50, ".glass(interactive: true)")))
+        let plain = try screen(page(box(100, 80, 100, 50, ".glass(interactive: true).onTap { emit(\"tap\") }")))
         let scaled = try screen(page(box(100, 80, 100, 50, ".glass(interactive: true).pressScale(0.5).onTap { emit(\"tap\") }")))
         var widths: [[CGFloat]] = []
         for screen in [plain, scaled] {
@@ -360,8 +393,26 @@ final class GlassTests: XCTestCase {
         XCTAssertEqual(coverage, [0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 0, 0, 0])
     }
 
+    func testOnlyAnEnabledPressedViewSwellsItsGlass() throws {
+        let glass = ".glass(interactive: true)", tap = ".onTap { emit(\"tap\") }", fill = "Rect().fillWidth().fillHeight()"
+        func swells(_ content: String, _ modifiers: String) throws -> Bool {
+            let screen = try screen(page("ZStack { \(content) }.frame(width: 100, height: 50)\(modifiers).offset(x: 100, y: 80)"))
+            screen.down(CGPoint(x: 150, y: 105), button: 0, clicks: 1, modifiers: 0)
+            return !screen.painter.swells.isEmpty
+        }
+        XCTAssertTrue(try swells("Text(\"Label\")", glass + tap))
+        XCTAssertTrue(try swells("Text(\"Label\")", ".glass(interactive: true, look: \"baked\")" + tap))
+        XCTAssertTrue(try swells(fill + tap, glass))
+        XCTAssertFalse(try swells("Text(\"Label\")", glass + tap + ".disabled(true)"))
+        XCTAssertFalse(try swells(fill + tap, glass + ".disabled(true)"))
+        XCTAssertFalse(try swells("Text(\"Label\")", glass))
+        XCTAssertFalse(try swells("Text(\"Label\").selectable()", glass + tap))
+        XCTAssertFalse(try swells("Segments(titles: [\"One\", \"Two\"], selected: 0).fillWidth()", glass + tap))
+        XCTAssertFalse(try swells(fill + glass, tap))
+    }
+
     func testInteractivePressSwellsThenSettles() throws {
-        let screen = try screen(page(box(100, 80, 100, 50, ".glass(interactive: true)")))
+        let screen = try screen(page(box(100, 80, 100, 50, ".glass(interactive: true).onTap { emit(\"tap\") }")))
         let rest = bounds(programs[0])
         screen.down(CGPoint(x: 150, y: 105), button: 0, clicks: 1, modifiers: 0)
         time = 0.1
@@ -494,7 +545,7 @@ final class GlassTests: XCTestCase {
             let rest = paint(screen, at: 1)
             screen.down(CGPoint(x: 30, y: 75), button: 0, clicks: 1, modifiers: 0)
             screen.move(CGPoint(x: 30, y: 180), held: true)
-            XCTAssertEqual(screen.reorder?.isHeld, true)
+            XCTAssertEqual(screen.reorder?.drag.phase, .dragging)
             let lifted = paint(screen, at: 2)
             if !grouped { XCTAssertEqual(try XCTUnwrap(lifted.last).minY, rest[1].minY + 105, accuracy: 1) }
             XCTAssertEqual(try XCTUnwrap(lifted.last).midY, 180, accuracy: 3, "grouped \(grouped)")
@@ -503,13 +554,13 @@ final class GlassTests: XCTestCase {
     }
 
     func testARowThatLiftsOrSwipesTakesOverTheGlassPress() throws {
-        let interactive = "ZStack {}.frame(width: 80, height: 30).glass(radius: 8, interactive: true)"
+        let interactive = "ZStack {}.frame(width: 80, height: 30).glass(radius: 8, interactive: true).onTap { emit(\"tap\") }"
         let screen = try reorderList(false, interactive)
         screen.down(CGPoint(x: 200, y: 25), button: 0, clicks: 1, modifiers: 0)
         let held = try XCTUnwrap(screen.painter.swells.values.first)
         XCTAssertTrue(held.press.pressed)
         screen.move(CGPoint(x: 200, y: 120), held: true)
-        XCTAssertEqual(screen.reorder?.isHeld, true)
+        XCTAssertEqual(screen.reorder?.drag.phase, .dragging)
         XCTAssertFalse(held.press.pressed)
 
         let lift = Screen.reportsLift

@@ -13,26 +13,25 @@ extension Painter {
         segmentStrips = segmentStrips.filter { $0.value.element != nil }
     }
 
-    func glassFill(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, _ radii: Radii, _ shown: Shown?, _ ink: Ink?, gradient: Gradient?, border: Double, borderInk: Ink) {
+    func glassFill(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, _ radii: Radii, _ shown: Moving?, _ ink: Ink?, gradient: Gradient?, border: Double, borderInk: Ink) {
         c.fill(bounds, radii, ink, gradient: gradient)
         if !grouped.contains(ObjectIdentifier(e)), !single(e, look, c, resting, bounds, corner: shown?.radii.tl) { surface(e.style.backdrop, c, bounds, radii) }
         if border > 0 { c.fill(bounds, radii, nil, border: border, borderInk: borderInk) }
     }
 
-    func glassPath(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, _ shown: Shown?) {
+    func glassPath(_ e: Element, _ look: GlassLook, _ c: Canvas, _ resting: Affine, _ bounds: CGRect, _ shown: Moving?) {
         if !grouped.contains(ObjectIdentifier(e)), !single(e, look, c, resting, bounds, corner: shown?.radii.tl, frame: shown?.pathFrame) { flatOutline(e, c, bounds, frame: shown?.pathFrame) }
     }
 
     func flatOutline(_ e: Element, _ c: Canvas, _ bounds: CGRect, frame: PathFrame?) {
         let backdrop = e.style.desktopBackdrop
-        let fields = backdrop.fields ?? [:]
-        guard backdrop.asString == "glass" || fields["material"]?.text == "glass" || fields["tint"] != nil,
+        guard GlassPanel.covers(backdrop),
               let (vector, node, inner) = outline(e, c, bounds, frame: frame) else { return }
-        let coat = GlassLook.isBaked(backdrop) ? (fill: BakedGlass(backdrop, palette, size: bounds.size).inside, line: nil) : panel(fields)
+        let flat = GlassLook.isBaked(backdrop) ? nil : panel(backdrop)
         loom_path_begin()
         inner.trace(vector, node)
-        loom_path_fill(coat.fill.faded(c.alpha).packed, e.style.fillRule == "evenOdd")
-        guard let line = coat.line else { return }
+        loom_path_fill((flat?.fill ?? BakedGlass(backdrop, palette, size: bounds.size).inside).faded(c.alpha).packed, e.style.fillRule == "evenOdd")
+        guard let line = flat?.line else { return }
         loom_path_begin()
         inner.trace(vector, node)
         loom_path_stroke(line.faded(c.alpha).packed, Float(0.5 * c.t.magnitude), 0, 0)
@@ -75,7 +74,7 @@ extension Painter {
     static let glassFrame = 1.0 / 120
 
     func answersWithGlass(_ e: Element) -> Bool {
-        glass.enabled && (lenses[ObjectIdentifier(e)] != nil || Screen.pressTarget(e) != nil)
+        glass.enabled && (lenses[ObjectIdentifier(e)] != nil || LoomGlassTouchPlan.target(e) != nil)
     }
 
     func member(_ e: Element, _ look: GlassLook, _ base: Affine, _ bounds: CGRect, factor: Double, corner: Double?, frame: PathFrame? = nil) -> GlassMember? {
@@ -107,13 +106,30 @@ extension Painter {
     }
 
     func group(_ container: Element, _ c: Canvas) {
+        let apart = container.style.glassGroup == 0
         var members: [GlassMember] = []
+        var tiers = LoomGlassTiers<GlassMember>()
+        func cover(_ e: Element, _ t: Affine) {
+            guard apart, !e.style.hidden else { return }
+            guard !e.kind.isTransparent else { return e.children.forEach { cover($0, t) } }
+            let shown = animations.covers(e) ? self.shown(e).look : nil, frame = shown?.frame ?? e.frame
+            let resting = Affine.translation(Double(swipes.offset(e)), 0).then(shown?.turn.pose(frame) ?? Self.pose(e)).then(t)
+            tiers.cover(resting.bounds(CGRect(origin: .zero, size: frame.size)))
+            if !e.style.clip && !e.kind.isScroll { e.children.forEach { cover($0, resting) } }
+        }
+        func join(_ made: GlassMember, _ role: LoomBlendingGlassRole) -> Bool {
+            guard apart else {
+                members.append(made)
+                return true
+            }
+            return !role.isInteractive && tiers.add(made, frame: made.rect, capacity: MetalGlassUniforms.maxElements) { $0.sharesPass(with: made) }
+        }
         func collect(_ e: Element, _ t: Affine, _ factor: Double) {
             for child in ordered(e) {
                 let s = child.style
                 if s.hidden { continue }
                 var t = t
-                if let reorder, reorder.isLifted {
+                if let reorder, reorder.drag.isActive {
                     if child === reorder.row { continue }
                     if child.parent === reorder.loop {
                         let shift = reorder.slide(of: child, at: time)
@@ -124,12 +140,17 @@ extension Painter {
                     collect(child, t, factor)
                     continue
                 }
-                if LoomGlassMembership.isPlainLeaf(child) { continue }
+                if LoomGlassMembership.isPlainLeaf(child) {
+                    cover(child, t)
+                    continue
+                }
                 let role = LoomBlendingGlassRole(child, in: document, mergesPaths: true, isRaised: false)
-                if role.isBlocked { continue }
-                let shown = animated(child)
-                guard shown?.opacity ?? Double(s.opacity) > 0.999 else { continue }
-                if s.hidesBackface && (shown?.turn ?? Turn(child)).facesAway || cubes.rest(child) != nil { continue }
+                let shown = role.isBlocked ? nil : animated(child)
+                let opaque = shown?.opacity ?? Double(s.opacity) > 0.999
+                if role.isBlocked || !opaque || s.hidesBackface && (shown?.turn ?? Turn(child)).facesAway || cubes.rest(child) != nil {
+                    cover(child, t)
+                    continue
+                }
                 let frame = shown?.frame ?? child.frame, bounds = CGRect(origin: .zero, size: frame.size)
                 var resting = Affine.translation(Double(swipes.offset(child)), 0).then(shown?.turn.pose(frame) ?? Self.pose(child)).then(t), factor = factor
                 if let press = presses.current(child, at: time) {
@@ -139,12 +160,15 @@ extension Painter {
                 }
                 var joined = false
                 if role.canJoin, let look = glassLook(child), glassSegments(child) == nil, let made = member(child, look, resting, bounds, factor: factor, corner: shown?.radii.tl, frame: shown?.pathFrame) {
-                    members.append(made)
-                    joined = true
+                    joined = join(made, role)
                 }
-                if role.isBoundary || role.blocksChildren(joined: joined) { continue }
+                if role.isBoundary || role.blocksChildren(joined: joined) {
+                    cover(child, t)
+                    continue
+                }
                 collect(child, resting, factor)
             }
+            for pin in pins(in: e) { collect(pin.row, t.moved(0, Double(pin.dy)), factor) }
         }
         if container.kind.isScroll {
             let carried = animations.carried
@@ -154,9 +178,9 @@ extension Painter {
         } else {
             collect(container, c.place, c.pressFactor)
         }
-        guard !members.isEmpty else { return }
-        let drawn = Array(members.prefix(MetalGlassUniforms.maxElements))
-        if glass.glass(drawn, id: ObjectIdentifier(container), spacing: Double(container.style.glassGroup), opacity: c.alpha) {
+        let passes = apart ? tiers.tiers : [Array(members.prefix(MetalGlassUniforms.maxElements))]
+        for (tier, drawn) in passes.enumerated() where !drawn.isEmpty {
+            guard glass.glass(drawn, id: ObjectIdentifier(container), tier: tier, spacing: Double(container.style.glassGroup), opacity: c.alpha) else { return }
             grouped.formUnion(drawn.map { ObjectIdentifier($0.element) })
         }
     }

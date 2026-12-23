@@ -28,6 +28,9 @@ public enum Builtin: UInt8, CaseIterable {
     case percentEncode
     case placeDisc
     case luma
+    case entries
+
+    public var isInternal: Bool { self == .entries }
 
     public static func named(_ name: String) -> Builtin? {
         switch name {
@@ -74,6 +77,7 @@ public enum Builtin: UInt8, CaseIterable {
         case "random": return .random
         case "$mergeRecord": return .mergeRecord
         case "$removeAt": return .removeAt
+        case "$entries": return .entries
         default: return standardNames[name]
         }
     }
@@ -488,6 +492,7 @@ public protocol LoomEnvironment: AnyObject {
     func formatted(_ key: String, _ args: [Value]) -> String?
     func host(_ index: Int32, _ args: [Value]) -> Value
     func imageSize(_ name: String) -> CGSize?
+    func drawsSymbol(_ name: String) -> Bool?
 }
 
 public enum LoomEnvironmentDefaults {
@@ -508,6 +513,7 @@ extension LoomEnvironment {
     public func formatted(_ key: String, _ args: [Value]) -> String? { nil }
     public func host(_ index: Int32, _ args: [Value]) -> Value { .null }
     public func imageSize(_ name: String) -> CGSize? { nil }
+    public func drawsSymbol(_ name: String) -> Bool? { nil }
 }
 
 public final class DefaultEnvironment: LoomEnvironment {
@@ -646,6 +652,9 @@ public enum VM {
             guard hi > lo else { return 0 }
             let (length, overflow) = hi.subtractingReportingOverflow(lo)
             return (overflow ? collectionLimit : Swift.min(length, collectionLimit)) >> 4
+        case .entries:
+            if case let .record(r)? = args.first { return r.count }
+            return 0
         case .sort, .keys:
             let n = args.first.map { size($0) } ?? 0
             return n * Swift.max(1, Int.bitWidth - (n << 4).leadingZeroBitCount)
@@ -1147,6 +1156,11 @@ public enum VM {
     }
 
     static let entryShape = LoomShape.builder(["key", "value"])
+
+    static func entries(_ value: Value) -> Value {
+        guard case let .record(record) = value else { return value }
+        return .list(record.map { entryShape.make(.string($0.key), $0.value) })
+    }
 
     @inline(__always)
     static func field(_ base: Value, _ site: LoomFieldSite) -> Value {

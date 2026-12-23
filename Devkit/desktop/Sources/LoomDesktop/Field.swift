@@ -54,7 +54,7 @@ final class Field {
     static func wrapsPlaceholder(_ e: Element) -> Bool { e.kind == .textField && e.style.placeholderLines != 1 && !e.style.placeholder.isEmpty }
     static let margin = 5.0
     static func bare(_ e: Element) -> Bool { e.kind == .textField && [nil, .token("clear"), .rgba(0)].contains(e.style.background) }
-    static func edge(_ e: Element) -> CGFloat { bare(e) ? 2 : 8 }
+    static func edge(_ e: Element) -> CGFloat { 10 }
     static func inset(_ e: Element) -> CGFloat { max(edge(e), e.style.logicalPadding.leading) }
 
     static func block(_ e: Element, _ type: Typesetter, width: CGFloat, text: String? = nil) -> TextBlock {
@@ -77,6 +77,13 @@ final class Field {
     private var hidesWords: Bool { element?.style.secure == true }
 
     func word(at offset: Int) -> Range<Int> { hidesWords ? 0..<edit.length : edit.word(at: offset) }
+
+    func unit(_ clicks: Int, at offset: Int) -> Range<Int> {
+        guard clicks > 2 else { return word(at: offset) }
+        guard edit.multiline, !hidesWords else { return 0..<edit.length }
+        let range = (edit.text as NSString).paragraphRange(for: NSRange(location: min(offset, edit.length), length: 0))
+        return range.location..<NSMaxRange(range)
+    }
 
     func word(from offset: Int, forward: Bool) -> Int {
         if hidesWords { return forward ? edit.length : 0 }
@@ -214,6 +221,8 @@ struct FieldLayout {
         let from = block.x(line, start), to = block.x(line, end), x = Double(p.x) - lead(line)
         return x >= min(from, to) && x < max(from, to) ? before : offset
     }
+
+    func isRightToLeft(at offset: Int) -> Bool { !edit.text.isEmpty && !secure && block.isRightToLeft(line(offset, byte(offset))) }
 
     func edge(_ offset: Int, end: Bool) -> FieldSpot {
         guard block.lines > 1 else { return FieldSpot(offset: end ? edit.length : 0, line: 0) }

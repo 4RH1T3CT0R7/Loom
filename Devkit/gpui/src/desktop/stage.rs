@@ -1,4 +1,5 @@
 mod conic;
+mod layer;
 mod drawing;
 pub(super) mod soft;
 
@@ -6,13 +7,14 @@ use super::{
     backdrop::Backdrop,
     blend::{Blend, MAX_STOPS, Pattern},
     glass::{Glass, loom_glass_supported},
+    group::{self, Group},
     media, pointer, shader, text,
     turn::Turned,
 };
 use gpui::{
-    Background, BorderStyle, Bounds, BoxShadow, ContentMask, Corners, Edges, FillOptions,
-    FillRule, Hsla, LineCap, LineJoin, Path, PathBuilder, PathStyle, Pixels, StrokeOptions, Window,
-    linear_color_stop, linear_gradient, point, px, quad, rgba, size,
+    Background, BorderStyle, Bounds, BoxShadow, ContentMask, CornerCurve, Corners, Edges, FillOptions,
+    FillRule, Hsla, LineCap, LineJoin, Path, PathBuilder, PathStyle, Pixels, Point, StrokeOptions, Window,
+    fill, linear_color_stop, linear_gradient, point, px, quad, rgba, size,
 };
 use safer_ffi::prelude::*;
 use std::{
@@ -36,6 +38,23 @@ const SHRUNK_STOPS: usize = 8;
 
 type Stop = (f32, Hsla);
 
+#[derive_ReprC]
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct LoomSpeck {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub color: u32,
+}
+
+impl LoomSpeck {
+    fn bounds(&self) -> Bounds<Pixels> {
+        rect(self.x, self.y, self.w, self.h)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Fill {
     Solid(Hsla),
@@ -53,6 +72,7 @@ enum Step {
 #[derive(PartialEq)]
 enum Shape {
     Quad(Bounds<Pixels>, Corners<Pixels>, Fill, Edges<Pixels>, Hsla),
+    Specks(Box<[LoomSpeck]>),
     Shadow(Bounds<Pixels>, Corners<Pixels>, BoxShadow),
     Path(Outline, Fill),
     Text(u32, u32, f32, f32, f32, f32, Option<Hsla>),
@@ -62,6 +82,7 @@ enum Shape {
     Pattern(Box<Pattern>),
     Backdrop(Box<Backdrop>),
     Turned(Rc<Turned>),
+    Group(Group, Bounds<Pixels>),
 }
 
 #[derive(Clone)]
@@ -94,6 +115,7 @@ impl PartialEq for Outline {
 struct Item {
     clip: Bounds<Pixels>,
     shape: Shape,
+    curve: CornerCurve,
 }
 
 #[derive(Default)]
@@ -120,6 +142,9 @@ struct Stage {
     paths: Vec<Option<CachedPath>>,
     cursor: u32,
     blend: Option<Blend>,
+    curve: CornerCurve,
+    groups: Vec<(Bounds<Pixels>, usize)>,
+    layering: layer::Open,
 }
 
 #[derive(Clone, Default)]
@@ -192,6 +217,9 @@ pub fn begin(viewport: Bounds<Pixels>, scale: f32) {
         s.dash.clear();
         s.cursor = 0;
         s.blend = None;
+        s.curve = CornerCurve::Circular;
+        s.groups.clear();
+        s.layering.clear();
     });
 }
 
@@ -241,6 +269,7 @@ pub fn end() -> Scene {
 }
 
 pub fn reset() {
+    group::reset();
     STAGE.with_borrow_mut(|s| *s = Stage::default());
 }
 
@@ -285,8 +314,9 @@ impl Stage {
     }
 
     fn push(&mut self, bounds: Option<Bounds<Pixels>>, shape: Shape) {
+        let curve = take(&mut self.curve);
         let Some(clip) = self.visible_clip(bounds) else { return };
-        self.frame.items.push(Item { clip, shape });
+        self.frame.items.push(Item { clip, shape, curve });
     }
 
     fn recycle(&mut self, mut frame: Frame) {
@@ -491,9 +521,10 @@ impl Fill {
                     }
                     return;
                 }
+                let scale = window.scale_factor();
                 each_layer(radii.map(|radii| (bounds, radii)), angle, slice, |mask, from, to, bordered| {
                     let background = two(angle, from, to);
-                    match mask {
+                    match mask.map(|mask| on_pixels(mask, scale)) {
                         Some(bounds) => window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             draw(window, background, bordered);
                         }),
@@ -519,6 +550,11 @@ fn strip(bounds: Bounds<Pixels>, angle: f32, from: f32, to: f32) -> Option<Bound
     }
 }
 
+fn on_pixels(bounds: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let round = |at: Point<Pixels>| at.map(|v| px((f32::from(v) * scale).round() / scale));
+    Bounds::from_corners(round(bounds.origin), round(bounds.bottom_right()))
+}
+
 impl Item {
     fn covers(&self, background: &Item) -> bool {
         let Shape::Quad(base, _, Fill::Solid(_), _, _) = &background.shape else { return false };
@@ -537,8 +573,12 @@ impl Scene {
             items => items,
         };
         let stops = self.stops();
+        group::begin_frame();
         for item in items {
-            window.with_content_mask(Some(ContentMask { bounds: item.clip }), |window| item.shape.paint(stops, window));
+            window.with_content_mask(Some(ContentMask { bounds: item.clip }), |window| match item.curve {
+                CornerCurve::Circular => item.shape.paint(stops, window),
+                curve => window.with_corner_curve(curve, |window| item.shape.paint(stops, window)),
+            });
         }
     }
 }
@@ -568,6 +608,12 @@ impl Shape {
                     },
                 );
             }
+            Shape::Specks(specks) => window.paint_layer(|window| {
+                let scale = window.scale_factor();
+                for speck in specks {
+                    window.paint_quad(fill(keep_thin(speck.bounds(), scale), rgba(speck.color)));
+                }
+            }),
             Shape::Shadow(bounds, radii, shadow) => {
                 let radii = radii.clamp_radii_for_quad_size(bounds.size);
                 if shadow.inset {
@@ -591,6 +637,7 @@ impl Shape {
             Shape::Pattern(pattern) => pattern.paint(window),
             Shape::Backdrop(backdrop) => backdrop.paint(window),
             Shape::Turned(turned) => turned.paint(window),
+            Shape::Group(group, bounds) => group.paint(*bounds, window),
             Shape::Blend(blend, bounds, radii, fill) => {
                 let bounds = keep_thin(*bounds, window.scale_factor());
                 let radii = radii.clamp_radii_for_quad_size(bounds.size);
@@ -685,9 +732,65 @@ pub fn loom_blend(mode: u32, linear: bool) {
 }
 
 #[ffi_export]
+pub fn loom_smooth_corners(on: bool) {
+    stage(|s| s.curve = if on { CornerCurve::Continuous } else { CornerCurve::Circular });
+}
+
+#[ffi_export]
+pub fn loom_group_begin(x: f32, y: f32, w: f32, h: f32, clears: bool) -> bool {
+    stage(|s| {
+        let bounds = rect(x, y, w, h);
+        let Some(clip) = s.visible_clip(Some(bounds)).filter(|_| loom_glass_supported() && s.groups.len() < group::MAX_DEPTH) else { return false };
+        let bounds = bounds.intersect(&clip);
+        s.clips.push(bounds);
+        s.groups.push((bounds, 1));
+        s.frame.items.push(Item { clip: bounds, shape: Shape::Group(Group::Keep { clears }, bounds), curve: CornerCurve::Circular });
+        true
+    })
+}
+
+#[ffi_export]
+pub fn loom_group_next() {
+    stage(|s| {
+        let Some((bounds, kept)) = s.groups.last_mut() else { return };
+        *kept += 1;
+        let bounds = *bounds;
+        s.frame.items.push(Item { clip: bounds, shape: Shape::Group(Group::Keep { clears: true }, bounds), curve: CornerCurve::Circular });
+    });
+}
+
+#[ffi_export]
+pub fn loom_group_end(kind: u32, opacity: f32) {
+    stage(|s| {
+        let Some(group) = Group::finish(kind, finite(opacity).clamp(0., 1.)) else { return };
+        let Some((bounds, kept)) = s.groups.last_mut().filter(|(_, kept)| *kept >= group.reads()) else { return };
+        *kept -= group.reads();
+        let (bounds, is_done) = (*bounds, *kept == 0);
+        if is_done {
+            s.groups.pop();
+            s.clips.pop();
+        }
+        s.frame.items.push(Item { clip: bounds, shape: Shape::Group(group, bounds), curve: CornerCurve::Circular });
+    });
+}
+
+#[ffi_export]
+pub fn loom_specks(specks: c_slice::Ref<'_, LoomSpeck>) {
+    stage(|s| {
+        let Some(clip) = s.visible_clip(None) else { return };
+        let held: usize = s.frame.items.iter().map(|item| if let Shape::Specks(specks) = &item.shape { specks.len() } else { 0 }).sum();
+        let specks: Box<[_]> = specks.iter().filter(|speck| speck.bounds().intersects(&clip)).take(MAX_ITEMS.saturating_sub(held)).copied().collect();
+        if !specks.is_empty() {
+            s.push(None, Shape::Specks(specks));
+        }
+    });
+}
+
+#[ffi_export]
 pub fn loom_quad(x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, c: f32, d: f32, color: u32, border: f32, border_color: u32) {
     stage(|s| {
         let bounds = rect(x, y, w, h);
+        let curve = take(&mut s.curve);
         let blend = take(&mut s.blend).filter(|_| s.stops.len() <= MAX_STOPS && loom_glass_supported());
         let Some(clip) = s.visible_clip(Some(bounds)) else {
             s.clear_stops(s.stops.len());
@@ -698,7 +801,7 @@ pub fn loom_quad(x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, c: f32, d: f32,
         let radii = corners(a, b, c, d);
         let fill = match blend {
             Some(blend) => {
-                s.frame.items.push(Item { clip, shape: Shape::Blend(blend, bounds, radii, fill) });
+                s.frame.items.push(Item { clip, shape: Shape::Blend(blend, bounds, radii, fill), curve });
                 if edges == Edges::default() {
                     return;
                 }
@@ -707,7 +810,7 @@ pub fn loom_quad(x: f32, y: f32, w: f32, h: f32, a: f32, b: f32, c: f32, d: f32,
             None => fill,
         };
         let shape = Shape::Quad(bounds, radii, fill, edges, rgba(border_color).into());
-        s.frame.items.push(Item { clip, shape });
+        s.frame.items.push(Item { clip, shape, curve });
     });
 }
 
@@ -1043,6 +1146,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_strips_of_a_gradient_meet_on_a_device_pixel() {
+        let stops = [0x3390ec00_u32, 0x3390ec80, 0x3390ec00].into_iter().zip([0., 0.5, 1.]);
+        let stops: Vec<Stop> = stops.map(|(color, at)| (at, rgba(color).into())).collect();
+        for scale in [1., 1.25, 2.] {
+            for x in [0., 0.1, 0.3, 0.7] {
+                let bounds = rect(x, 4., 33.3, 10.);
+                let strips = layers(Some((bounds, Corners::default())), 90., &stops);
+                let [left, right] = [0, 1].map(|i| on_pixels(strips[i].0.unwrap(), scale));
+                assert_eq!(left.right(), right.left());
+                let edge = f32::from(left.right()) * scale;
+                assert!((edge - edge.round()).abs() < 1e-3, "{edge}");
+            }
+        }
+    }
+
     fn at(cells: &[(Bounds<Pixels>, Stop, Stop)], x: f32, y: f32) -> Vec<(f32, f32)> {
         cells
             .iter()
@@ -1129,6 +1248,36 @@ mod tests {
             let (x, y) = ((i % 50) as f32 + 0.5, (i / 50) as f32 + 0.5);
             assert_eq!(at(&found, x, y).len(), 1, "{x}, {y}");
         }
+    }
+
+    #[test]
+    fn a_frame_holds_a_limited_number_of_specks() {
+        let speck = LoomSpeck { x: 10., y: 10., w: 1., h: 1., color: 0xffffffff };
+        let specks = vec![speck; MAX_ITEMS - 10];
+        reset();
+        for _ in 0..2 {
+            begin(rect(0., 0., 100., 100.), 1.);
+            loom_specks(specks.as_slice().into());
+            loom_specks(specks.as_slice().into());
+            loom_specks(specks.as_slice().into());
+            let scene = end();
+            let counts: Vec<_> = scene.items().iter().map(|item| if let Shape::Specks(specks) = &item.shape { specks.len() } else { 0 }).collect();
+            assert_eq!(counts, [MAX_ITEMS - 10, 10]);
+        }
+        reset();
+    }
+
+    #[test]
+    fn specks_outside_the_clip_are_left_out() {
+        let speck = |x| LoomSpeck { x, y: 10., w: 1., h: 1., color: 0xffffffff };
+        reset();
+        begin(rect(0., 0., 100., 100.), 1.);
+        loom_specks([speck(-5.), speck(50.), speck(120.)].as_slice().into());
+        loom_specks([speck(-5.)].as_slice().into());
+        let scene = end();
+        let [item] = scene.items() else { panic!("{}", scene.len()) };
+        let Shape::Specks(kept) = &item.shape else { panic!() };
+        assert_eq!(kept.iter().map(|speck| speck.x).collect::<Vec<_>>(), [50.]);
     }
 
     fn stage_sample_frame(viewport: Bounds<Pixels>, quads: u32, gradients: u32) -> Scene {
@@ -1363,5 +1512,59 @@ mod tests {
         drop(cx);
         drop(scene);
         reset();
+    }
+}
+
+#[cfg(all(test, feature = "capture"))]
+mod speck_tests {
+    use super::*;
+    use gpui::{AppContext, Context, HeadlessAppContext, IntoElement, Render, Styled, canvas};
+    use std::sync::Arc;
+
+    struct Shown(Scene);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let scene = self.0.clone();
+            canvas(|_, _, _| {}, move |_, _, window: &mut Window, _: &mut gpui::App| scene.paint(window)).size_full()
+        }
+    }
+
+    fn pixels(record: impl FnOnce()) -> Vec<u8> {
+        reset();
+        begin(rect(0., 0., 80., 60.), 1.);
+        loom_quad(0., 0., 80., 60., 0., 0., 0., 0., 0x1c2733ff, 0., 0);
+        record();
+        loom_quad(30., 6., 20., 12., 0., 0., 0., 0., 0x3390ec80, 0., 0);
+        let scene = end();
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_platform::current_text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let window = cx.open_window(size(px(80.), px(60.)), |_, cx| cx.new(|_| Shown(scene))).unwrap();
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        cx.capture_screenshot(window.into()).unwrap().into_bytes()
+    }
+
+    #[test]
+    fn specks_look_like_single_quads() {
+        let specks: Vec<_> = (0..400u32).map(|i| {
+            let at = |k: u32| (i * k % 977) as f32 / 977.;
+            LoomSpeck { x: at(331) * 90. - 5., y: at(613) * 40., w: 0.4 + at(89), h: 0.4 + at(89), color: 0xffffff00 | (i * 7 % 256) }
+        }).collect();
+        let single = || for s in &specks {
+            loom_quad(s.x, s.y, s.w, s.h, 0., 0., 0., 0., s.color, 0., 0);
+        };
+        let batch = || loom_specks(specks.as_slice().into());
+        let faded = |record: &dyn Fn()| pixels(|| {
+            let fades = layer::loom_fade_begin();
+            record();
+            assert!(!fades || layer::loom_fade_end(0.5));
+        });
+        let shown = pixels(single);
+        assert_eq!(pixels(batch), shown);
+        assert_ne!(pixels(|| {}), shown);
+        assert_eq!(faded(&batch), faded(&single));
     }
 }

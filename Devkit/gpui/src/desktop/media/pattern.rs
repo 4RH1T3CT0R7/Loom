@@ -23,12 +23,10 @@ fn upload(pixels: &Pixmap) -> Option<Rc<EffectImage>> {
     }
     let bytes = match &pixels.data {
         PixmapData::Rgba(bytes) => bytes.clone(),
-        PixmapData::Shared { image, .. } => {
+        PixmapData::Shared(image) => {
             let mut bytes = image.as_bytes(0)?.to_vec();
             for pixel in bytes.as_chunks_mut::<4>().0 {
-                let [b, g, r, a] = *pixel;
-                let faded = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
-                *pixel = [faded(r), faded(g), faded(b), a];
+                pixel.swap(0, 2);
             }
             bytes
         }
@@ -83,7 +81,7 @@ pub fn loom_pattern_paint(
         if media.handle == 0 {
             return None;
         }
-        if media.wanted.is_none() && !media.failed && media.pixels.is_none() {
+        if media.pixels.is_none() && media.needs(0) {
             media.wanted = Some(0);
             submit(Job::Frame(s.generation, index, media.handle, 0, media.softens));
         }
@@ -112,7 +110,7 @@ mod tests {
     fn bytes(image: &EffectImage) -> &[u8] {
         match &image.contents {
             EffectContents::Pixels(bytes) => bytes,
-            EffectContents::Steps { .. } => unreachable!(),
+            _ => unreachable!(),
         }
     }
 

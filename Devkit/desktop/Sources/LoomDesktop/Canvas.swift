@@ -4,6 +4,7 @@ import LoomCore
 
 struct Radii: Equatable {
     var tl = 0.0, tr = 0.0, br = 0.0, bl = 0.0
+    var isSmooth = false
 
     init() {}
 
@@ -21,6 +22,7 @@ struct Radii: Equatable {
             return
         }
         self.init()
+        isSmooth = s.corners.fields?["curve"]?.asString == "continuous"
         let fitted = corners.fitted(to: size)
         tl = Double(fitted.topLeading)
         tr = Double(fitted.topTrailing)
@@ -34,7 +36,7 @@ struct Radii: Equatable {
     }
 
     func map(_ f: (Double) -> Double) -> Radii {
-        var r = Radii()
+        var r = self
         r.tl = f(tl)
         r.tr = f(tr)
         r.br = f(br)
@@ -75,11 +77,18 @@ struct Canvas {
     var clips: [RoundedClip] = []
     var blend: Blend?
     var frame: Affine?
+    var fade = 1.0
 
     func moved(_ x: Double, _ y: Double, opacity: Double) -> Canvas {
         var canvas = self
         canvas.t = Affine.translation(x, y).then(t)
         canvas.alpha *= opacity
+        return canvas
+    }
+
+    func opaque(_ opacity: Double) -> Canvas {
+        var canvas = self
+        canvas.alpha = opacity
         return canvas
     }
 
@@ -93,14 +102,16 @@ struct Canvas {
         return (shape.rect == whole ? area : points(shape.rect), shape.radii.map { $0 / scale })
     }
 
-    func pixels(_ area: Area) -> CGRect {
+    func pixels(_ area: Area) -> CGRect { edges(area).rect }
+
+    func edges(_ area: Area) -> Area {
         func round(_ v: Double) -> Double { (abs(v) - 0.5).rounded(.up) * (v < 0 ? -1 : 1) }
         func edges(_ low: Double, _ high: Double) -> (Double, Double) {
             let low = Double(Float(low) * Float(scale)), high = Double(Float(high) * Float(scale)), from = round(low), to = round(high)
             return from == to && (0.49..<1).contains(high - low) ? (low.rounded(.down), low.rounded(.down) + 1) : (from, max(from, to))
         }
         let (left, right) = edges(area.left, area.right), (top, bottom) = edges(area.top, area.bottom)
-        return CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        return Area(left: left, top: top, right: right, bottom: bottom)
     }
 
     func points(_ r: CGRect) -> Area {
@@ -225,6 +236,7 @@ struct Canvas {
     private func quad(_ r: Area, _ c: Radii, _ ink: Ink, _ g: Gradient? = nil, _ border: Double = 0, _ borderInk: Ink = .clear) {
         if let g { gradient(g) }
         blend?.apply()
+        if c.isSmooth { loom_smooth_corners(true) }
         loom_quad(Float(r.left), Float(r.top), Float(r.width), Float(r.height), Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl), ink.packed, Float(border), borderInk.packed)
     }
 
@@ -413,8 +425,22 @@ struct Canvas {
     func shadow(_ rect: CGRect, _ radii: Radii, dx: Double, dy: Double, blur: Double, _ ink: Ink) {
         guard ink.a * alpha > 0, rect.width > 0, rect.height > 0 else { return }
         let r = t.bounds(rect), k = t.magnitude, c = radii.turned(t).map { $0 * k }
+        if radii.isSmooth { loom_smooth_corners(true) }
         loom_shadow(Float(r.minX), Float(r.minY), Float(r.width), Float(r.height), Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl),
                     Float(dx * k), Float(dy * k), Float(blur * k), 0, false, ink.faded(alpha).packed)
+    }
+
+    func shaded(dx: Double, dy: Double, radius: Double, _ ink: Ink, _ body: () -> Void) {
+        loom_shade_begin()
+        body()
+        _ = loom_shade_end(Float(dx * t.a + dy * t.c), Float(dx * t.b + dy * t.d), Float(radius * t.magnitude), ink.packed)
+    }
+
+    func faded(_ body: (Canvas) -> Bool) -> Bool {
+        guard loom_fade_begin() else { return false }
+        var canvas = self
+        (canvas.alpha, canvas.fade) = (1, fade * alpha)
+        return loom_fade_end(body(canvas) ? Float(alpha) : 0)
     }
 
     func text(_ block: TextBlock, x: Double, y: Double, width: Double, align: Align, tint: Ink? = nil) {
@@ -448,8 +474,11 @@ struct Canvas {
         let (r, c) = shaped(rect, radii)
         guard r.width > 0, r.height > 0 else { return true }
         let ink = tint?.packed ?? 0, unseen = tint != nil && ink & 0xff == 0
-        return loom_image_paint(id, time, Float(r.left), Float(r.top), Float(r.width), Float(r.height), Float(whole.left), Float(whole.top), Float(whole.width), Float(whole.height),
-                                Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl), ink, Float(unseen ? 0 : alpha)) || unseen
+        if c.isSmooth { loom_smooth_corners(true) }
+        let drawn = loom_image_paint(id, time, Float(r.left), Float(r.top), Float(r.width), Float(r.height), Float(whole.left), Float(whole.top), Float(whole.width), Float(whole.height),
+                                     Float(c.tl), Float(c.tr), Float(c.br), Float(c.bl), ink, Float(unseen ? 0 : alpha))
+        if c.isSmooth { loom_smooth_corners(false) }
+        return drawn || unseen
     }
 
     func pattern(_ id: UInt32, _ blend: Blend, _ rect: CGRect, tile: CGRect, columns: Int, _ radii: Radii, opacity: Double) {
@@ -492,7 +521,12 @@ struct Canvas {
             let round = pixels(area)
             var inner = self
             inner.clips = rounding(rect, radii)
-            return masked(round) { body(inner) }
+            return masked(round) {
+                loom_round_begin()
+                body(inner)
+                let area = points(round), corners = (inner.clips.last?.radii ?? Radii()).map { $0 / scale }
+                loom_round_end(Float(area.left), Float(area.top), Float(area.width), Float(area.height), Float(corners.tl), Float(corners.tr), Float(corners.br), Float(corners.bl), corners.isSmooth)
+            }
         }
         loom_clip_push(Float(area.left), Float(area.top), Float(area.width), Float(area.height))
         body(self)

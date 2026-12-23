@@ -112,9 +112,14 @@ public final class LoomAudioSession {
     private func startPlayer(_ v: LoomAudioVoice) {
         v.startRequest += 1
         let request = v.startRequest
+        var waited = engine.now
         engine.start(v.player, persists: v.loop || decks.contains { $0 === v }) { [weak self, weak v] in
-            guard let self, let v else { return false }
-            return !self.closed && !self.paused && v.active && v.startRequest == request
+            guard let self, let v, !self.closed, !self.paused, v.active, v.startRequest == request else { return false }
+            let now = self.engine.now
+            v.began += now - waited
+            if !v.fading { v.ends += now - waited }
+            waited = now
+            return true
         }
     }
 
@@ -589,6 +594,8 @@ public final class LoomAudioSession {
             if v.loop, let clip = v.clip {
                 load(v, clip, loop: true)
                 if !paused { startPlayer(v) }
+            } else if let clip = v.clip, engine.isWaiting(v.player) {
+                load(v, clip, loop: false)
             } else {
                 v.halt()
                 v.active = false

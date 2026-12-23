@@ -247,7 +247,7 @@ final class SegmentsLayer: LoomLayer {
                 layer.contents = nil
                 layer.removeFromSuperlayer()
             }
-            LoomLensLayers.pop(layer, from: 1, to: 0, duration: 0.25)
+            LoomLensLayers.pop(layer, from: 1, to: 0, duration: LoomSegmentIcons.exit)
             layer.opacity = 0
             LoomLayerTransaction.commit()
         }
@@ -367,10 +367,9 @@ final class SegmentsLayer: LoomLayer {
         let allowsNoSelection = s.overlapping || s.value == -1
         let index = allowsNoSelection ? LoomSegmentSelection.exactIndex(of: s.value, count: next.titles.count)
             : LoomSegmentSelection.nearestIndex(of: s.value, count: next.titles.count)
-        let dark = LoomSurfaceValues.field(s.backdrop, "appearance")?.text == "dark"
-        let tinted = LoomSegmentsGeometry.isTinted(s.backdrop)
-        let color = dark || tinted ? LoomTheme.rgb(0xFFFFFF) : theme.color(.token("text"), default: "text")
-        let tint = color.copy(alpha: LoomSegmentsContent<CGColor>.tintAlpha(tinted: tinted, dark: dark || theme.isDark)) ?? color
+        let inks = LoomSegmentsInks(backdrop: s.backdrop, darkTheme: theme.isDark)
+        let color = inks.isWhite ? LoomTheme.rgb(0xFFFFFF) : theme.color(.token("text"), default: "text")
+        let tint = LoomTheme.faded(color, to: inks.pillAlpha)
         next.ink = color
         next.inactiveInk = next.compactStyle.map { theme.color($0.inactiveText, default: "secondary") }
         let change = content.update(to: next, index: index, selected: selectedIndex, isTracking: isTracking)
@@ -500,7 +499,7 @@ final class SegmentsLayer: LoomLayer {
                 guard let icon, icon.load.generation == generation else { return }
                 let appears = icon.layer.contents == nil && image != nil && icon.animatesIn
                 LoomLayerTransaction.still { icon.layer.contents = image }
-                if appears { LoomLensLayers.pop(icon.layer, from: 0, to: 1, duration: 0.2) }
+                if appears { LoomLensLayers.pop(icon.layer, from: 0, to: 1, duration: LoomSegmentIcons.entrance) }
             }
         }
     }

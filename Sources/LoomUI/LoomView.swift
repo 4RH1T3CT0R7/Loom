@@ -1,5 +1,6 @@
 import AppKit
 import LoomCore
+import class LoomCoreAnimationCA.LoomRowMotion
 import LoomNavigation
 
 public struct LoomMetrics {
@@ -105,6 +106,9 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
     }
     var plugins: [LoomViewPlugin] = []
+    weak var rowPinSource: LoomView?
+    var rowPinObserver: Int?
+    var rowPinFollowers: [LoomRowPinFollower] = []
     var composer: LoomTransformComposer?
     var hitTransforms = false
     weak var hoveredChart: Element?
@@ -1252,7 +1256,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
             runtime.actionTimerClock = retired.actionTimerClock
             if playbackActive { runtime.activateSources() }
             syncShaderLibrary()
-            if !plugins.isEmpty || !LoomPlugins.factories.isEmpty { attachPlugins() }
+            if !plugins.isEmpty || !LoomPlugins.factories.isEmpty || runtime.document.hasRowPins { attachPlugins() }
         }
     }
 
@@ -1410,7 +1414,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         if let margin = document.meta["lazyMargin"]?.asDouble, margin.isFinite, margin >= 0 { lazyMargin = CGFloat(margin) }
         if let margin = document.meta["lazyGridMargin"]?.asDouble, margin.isFinite, margin >= 0 { lazyGridMargin = CGFloat(margin) }
         syncShaderLibrary()
-        if !LoomPlugins.factories.isEmpty { attachPlugins() }
+        if !LoomPlugins.factories.isEmpty || runtime.document.hasRowPins { attachPlugins() }
         if native?.usesFrameTimers == true {
             runtime.actionTimerClock = { [weak self] _, interval, fire in
                 if self?.keepsTimers == true { return nil }
@@ -1885,6 +1889,14 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         updateNow()
     }
 
+    public func releaseRowPins(duration: Double = 0, timing: CAMediaTimingFunction = CAMediaTimingFunction(name: .easeOut)) {
+        guard let pins = plugin(LoomRowPins.self) else { return }
+        pins.release(duration: duration) { element, values, progress in
+            LoomRowMotion.installVerticalKeyframes(on: element.renderObject, values: values, progress: progress,
+                                                    duration: duration, timing: timing, key: pins.nextMotionKey())
+        }
+    }
+
     public func updateNow(movingRows duration: Double) {
         guard committed, duration > 0 else {
             updateNow()
@@ -2124,6 +2136,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         renderer.slideCurve = nil
         if !resumes.isEmpty { renderer.clearPinOffsets() }
         if !plugins.isEmpty { for p in plugins { p.didRender(self) } }
+        if !rowPinFollowers.isEmpty { notePinnedRowsRendered() }
         traceFrame?(self)
         if hasTooltips, !isLiveResizing { syncTooltips() }
         placeFocusRing()
@@ -3221,21 +3234,12 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
     public func controlTextDidChange(_ obj: Notification) {
         guard let f = obj.object as? NSTextField, let (id, _) = fields.first(where: { $0.value === f }), let e = renderer.controls[id] else { return }
         guard enforceLimit(e, f) else { return }
-        if !e.style.secretField.isEmpty {
-            performSecretEdit(e, .string(f.stringValue))
-            return
-        }
         let source = runtime
-        if e.style.binding != nil {
-            source.writeBinding(e, .string(f.stringValue))
-        } else if let change = e.style.onChange {
-            source.perform(action: change, on: e, arguments: [.string(f.stringValue)])
-        }
-        guard runtime === source, fields[id] === f else { return }
-        let text = boundText(e)
-        boundFieldTexts[id] = text
-        if e.style.binding != nil, text != f.stringValue, let editor = f.currentEditor() as? NSTextView, !editor.hasMarkedText() {
-            replaceEditedText(text, in: f, editor: editor)
+        guard let edit = LoomHostedField.edit(e, in: source, text: f.stringValue, secret: { performSecretEdit(e, $0) },
+                                              current: runtime === source && fields[id] === f) else { return }
+        boundFieldTexts[id] = edit.text
+        if edit.replace, let editor = f.currentEditor() as? NSTextView, !editor.hasMarkedText() {
+            replaceEditedText(edit.text, in: f, editor: editor)
         }
     }
 
@@ -3260,17 +3264,16 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
         }
         guard let (id, _) = fields.first(where: { $0.value === control }), let e = renderer.controls[id] else { return false }
         let event = ownKeyEvent(NSApp.currentEvent)
-        if refreshingEditor(id, e, control, textView, { takesFieldKey(selector, e, event: event) }) { return true }
-        if selector == #selector(NSResponder.deleteBackward(_:)), let remove = e.style.onRemove, textView.string.isEmpty {
+        let taken = refreshingEditor(id, e, control, textView) { takesFieldKey(selector, e, event: event) }
+        let command = LoomFieldCommand(NSStringFromSelector(selector))
+        switch LoomHostedField.command(e, taken: taken, backspace: command == .deleteBackward, newline: command == .submit, empty: textView.string.isEmpty) {
+        case .pass: return false
+        case .handled: return true
+        case let .remove(remove):
             refreshingEditor(id, e, control, textView) { runtime.perform(action: remove, on: e, arguments: [.null]) }
-            return true
-        }
-        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
-        if !e.style.secretField.isEmpty {
+        case .submitSecret:
             performSecretSubmit(e, (control as? NSTextField)?.stringValue ?? "")
-            return true
-        }
-        if let a = e.style.onTap {
+        case let .submit(a):
             onFieldSubmit?(e)
             refreshingEditor(id, e, control, textView) {
                 runtime.perform(action: a, on: e, arguments: [.string((control as? NSTextField)?.stringValue ?? "")],
@@ -4274,7 +4277,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
                 activate(e, directInput: true, turning: l.isOn)
                 updateNow()
             }
-            if e.style.disabled || t.style.disabled || t.style.controlled, l.isOn != (t.style.value != 0) { l.move(to: t.style.value != 0, animated: true) }
+            if !LoomToggleChoice.isKept(by: t, in: e), l.isOn != (t.style.value != 0) { l.move(to: t.style.value != 0, animated: true) }
             return
         }
         guard !disabledButton, windowPress?.hasDragged != true else { return }
@@ -4302,7 +4305,7 @@ public final class LoomView: NSView, LoomRuntimeDelegate, NSTextFieldDelegate, L
 
     func activate(_ e: Element, flipping t: Element, directInput: Bool = false, at local: CGPoint? = nil) {
         if runtime.hasBusy, e.isInBusySubtree || t.isInBusySubtree { return }
-        guard let l = t.renderObject as? ToggleLayer, !t.style.controlled, !t.style.disabled, !e.style.disabled else {
+        guard let l = t.renderObject as? ToggleLayer, LoomToggleChoice.isKept(by: t, in: e) else {
             activate(e, directInput: directInput, at: local)
             return
         }

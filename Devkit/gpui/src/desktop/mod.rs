@@ -22,7 +22,10 @@ mod field;
 mod files;
 mod glass;
 mod glide;
+mod group;
 mod idle;
+#[cfg(target_os = "linux")]
+mod keyboard;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(feature = "capture")]
@@ -41,7 +44,11 @@ mod notify_icon;
 #[cfg(target_os = "linux")]
 mod player;
 #[cfg(target_os = "linux")]
+mod programs;
+#[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "linux")]
+mod previewer;
 #[cfg(target_os = "windows")]
 mod processes;
 #[cfg(target_os = "windows")]

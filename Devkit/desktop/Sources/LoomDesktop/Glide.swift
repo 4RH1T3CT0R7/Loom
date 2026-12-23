@@ -44,6 +44,7 @@ extension Screen {
     func cancelScroll() {
         endScrollGesture(.cancelled)
         scrollRouter.reset()
+        titleWheel = TitleWheel()
         endGlide()
         painter.swipes.lift(cancelled: true)
         for id in Array(pageSwipes.keys) { settlePage(id, cancelled: true) }
@@ -51,14 +52,15 @@ extension Screen {
     }
 
     func liftScroll() -> Bool {
+        let pending = titleWheel.finish()
         if nested.values.contains(where: { $0.lift() }) { return true }
+        if let pending {
+            scroll(pending.point, dx: pending.dx, dy: pending.dy, precise: true, isHeldBack: true)
+            endScrollGesture(.ended)
+        }
         let pages = Array(pageSwipes.keys), still = glideOwner != nil && reducesMotion
         for id in pages { settlePage(id) }
-        #if os(macOS)
-        if !pages.isEmpty { scrollRouter.claim(at: clock.now) }
-        #else
         scrollRouter.reset()
-        #endif
         if still { glideOwner = nil }
         return still || !pages.isEmpty
     }
@@ -161,11 +163,10 @@ extension Screen {
     }
 
     func swipe(_ pager: Element, to x: CGFloat) {
-        let width = pager.frame.width - pager.style.padding.horizontal
+        let width = pager.pageWidth
         guard width > 0 else { return }
         let selected = pager.selectedPage, id = ObjectIdentifier(pager)
-        let delta = x - LayoutEngine.pagerRest(pager, page: selected, width: width)
-        let offset = max(-width, min(width, pager.rightToLeft ? delta : -delta))
+        let offset = max(-width, min(width, pager.pagerOffset(showing: x)))
         var swipe = pageSwipes[id] ?? PageSwipe(pager, width: width)
         swipe.cancel()
         swipe.samples.append(LoomPagingState.Sample(timestamp: clock.now, delta: Double(offset - pager.pagerOffset)))

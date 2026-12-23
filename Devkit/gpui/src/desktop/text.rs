@@ -1,5 +1,5 @@
 use gpui::{
-    Bounds, Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Hsla, LineLayout, Pixels, ShapedGlyph, ShapedRun, SharedString,
+    Bounds, Font, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Hsla, LineLayout, Pixels, Point, ShapedGlyph, ShapedRun, SharedString,
     TextRun, UnderlineStyle, StrikethroughStyle, Window, WindowTextSystem, font, point, px, rgba, size,
 };
 use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter};
@@ -49,6 +49,40 @@ struct Segment {
     layout: Option<Arc<LineLayout>>,
     styles: Vec<(usize, Style)>,
     gaps: Vec<Gap>,
+    clusters: Vec<Cluster>,
+}
+
+struct Cluster {
+    index: usize,
+    left: f32,
+    right: f32,
+    backward: bool,
+}
+
+impl Cluster {
+    fn all(layout: &LineLayout, text: &str) -> Vec<Self> {
+        let mut clusters: Vec<Self> = vec![];
+        for glyph in layout.runs.iter().flat_map(|r| r.glyphs.iter()) {
+            if clusters.last().is_none_or(|last| last.index != glyph.index) {
+                let left = glyph.position.x.into();
+                if let Some(last) = clusters.last_mut() {
+                    last.right = left;
+                }
+                clusters.push(Self { index: glyph.index, left, right: layout.width.into(), backward: false });
+            }
+        }
+        clusters.sort_by_key(|cluster| cluster.index);
+        let touches = |a: f32, b: f32| (a - b).abs() < 0.01;
+        for i in 0..clusters.len() {
+            let Some(first) = text.get(clusters[i].index..).and_then(|rest| rest.chars().next()) else { continue };
+            clusters[i].backward = if first.is_alphanumeric() {
+                first.is_alphabetic() && right_to_left(first.encode_utf8(&mut [0; 4]))
+            } else {
+                clusters.get(i + 1).is_some_and(|next| touches(next.right, clusters[i].left)) || i > 0 && touches(clusters[i - 1].left, clusters[i].right)
+            };
+        }
+        clusters
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -141,6 +175,7 @@ struct State {
     rows: Vec<Row>,
     clusters: Vec<LoomTextCluster>,
     breaks: Vec<u32>,
+    features: HashMap<u32, Vec<String>>,
     blocks: HashMap<u32, Rc<Block>>,
     sources: HashMap<u64, Vec<u32>>,
     next: u32,
@@ -168,7 +203,7 @@ pub fn count() -> u32 {
 
 pub fn reset() {
     STATE.with_borrow_mut(|s| {
-        *s = State { system: s.system.take(), ..State::default() };
+        *s = State { system: s.system.take(), features: std::mem::take(&mut s.features), ..State::default() };
     });
 }
 
@@ -251,7 +286,7 @@ impl Shaper<'_> {
             if let Some(width) = first.attachment {
                 let gaps = vec![Gap { glyph: 1, end: end - start, width: first.gap }];
                 let width = width + first.gap;
-                segments.push(Segment { x, width, start, len: end - start, text: SharedString::default(), layout: None, styles: vec![], gaps });
+                segments.push(Segment { x, width, start, len: end - start, text: SharedString::default(), layout: None, styles: vec![], gaps, clusters: vec![] });
                 x += width;
                 i += 1;
                 continue;
@@ -316,8 +351,23 @@ impl Shaper<'_> {
     }
 
     fn letter_after(&self, index: usize) -> &str {
-        let letter = self.text[index..].chars().next().filter(|_| self.cuts_word(index));
-        &self.text[index..index + letter.map_or(0, char::len_utf8)]
+        if !self.cuts_word(index) {
+            return "";
+        }
+        let (mut end, mut letters) = (index, 0);
+        for (i, c) in self.text[index..].char_indices().take(8) {
+            if i > 0 && !self.same_shaping_style(index + i) {
+                break;
+            }
+            if !is_mark(c) {
+                if letters == 2 || !joins(c) {
+                    break;
+                }
+                letters += 1;
+            }
+            end = index + i + c.len_utf8();
+        }
+        &self.text[index..end]
     }
 
     fn layout_in_word(&self, text: &str, before: &str, after: &str, styles: &[(usize, Style)]) -> Arc<LineLayout> {
@@ -326,7 +376,7 @@ impl Shaper<'_> {
             let mut runs = runs(styles, splits);
             runs[0].len += before.len();
             runs[styles.len() - 1].len += after.len();
-            within(&self.system.layout_line(line.clone(), px(styles[0].1.size), &runs, None), before.len()..before.len() + text.len())
+            within(&self.system.layout_line(line.clone(), px(styles[0].1.size), &runs, None), &line, before.len()..before.len() + text.len())
         };
         let layout = shape(&[]);
         let splits = changes_inside_glyphs(&layout, styles);
@@ -474,41 +524,56 @@ fn runs(styles: &[(usize, Style)], splits: &[usize]) -> Vec<TextRun> {
 
 fn placed(x: f32, text: &str, start: usize, mut layout: Arc<LineLayout>, styles: Vec<(usize, Style)>) -> Segment {
     if styles[0].1.kern != 0. {
-        layout = Arc::new(spaced(&layout, px(styles[0].1.kern)));
+        layout = Arc::new(spaced(&layout, text, px(styles[0].1.kern)));
     }
     let gaps = gaps(&layout, &styles);
     if !gaps.is_empty() {
         layout = Arc::new(parted(&layout, &gaps));
     }
-    Segment { x, width: layout.width.into(), start, len: text.len(), text: SharedString::from(text), layout: Some(layout), styles, gaps }
+    let clusters = if right_to_left(text) { Cluster::all(&layout, text) } else { vec![] };
+    Segment { x, width: layout.width.into(), start, len: text.len(), text: SharedString::from(text), layout: Some(layout), styles, gaps, clusters }
 }
 
-fn within(layout: &LineLayout, range: Range<usize>) -> LineLayout {
-    let places = layout.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| g.position.x).skip(1).chain([layout.width]);
-    let mut next = places.collect::<Vec<_>>().into_iter();
+fn letter_starts(text: &str) -> impl Fn(usize) -> usize {
+    let starts: Vec<usize> = if text.is_ascii() { vec![] } else { GraphemeClusterSegmenter::new().segment_str(text).collect() };
+    move |index| starts.partition_point(|start| *start <= index).checked_sub(1).map_or(index, |i| starts[i])
+}
+
+fn within(layout: &LineLayout, line: &str, range: Range<usize>) -> LineLayout {
+    let start_of = letter_starts(line);
+    let glyphs: Vec<_> = layout.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (start_of(g.index), g.index, g.position.x)).collect();
+    let letters: Vec<_> = glyphs.chunk_by(|a, b| a.0 == b.0).map(|letter| {
+        let pen = letter.iter().filter(|(start, index, _)| start == index).map(|(_, _, x)| *x).reduce(Pixels::min);
+        (letter[0].0, letter.len(), pen.unwrap_or(letter[0].2))
+    }).collect();
     let mut dropped = px(0.);
+    let mut shifts = vec![];
+    for (i, (start, count, pen)) in letters.iter().enumerate() {
+        shifts.extend(std::iter::repeat_n(dropped, *count));
+        if !range.contains(start) {
+            dropped += letters.get(i + 1).map_or(layout.width, |next| next.2) - *pen;
+        }
+    }
+    let mut shifts = shifts.into_iter();
     let mut kept = |run: &ShapedRun| {
         let glyphs = run.glyphs.iter().filter_map(|glyph| {
-            let end = next.next()?;
-            if !range.contains(&glyph.index) {
-                dropped += end - glyph.position.x;
-                return None;
-            }
-            let position = point(glyph.position.x - dropped, glyph.position.y);
-            Some(ShapedGlyph { index: glyph.index - range.start, position, ..glyph.clone() })
+            let position = point(glyph.position.x - shifts.next()?, glyph.position.y);
+            range.contains(&glyph.index).then(|| ShapedGlyph { index: glyph.index - range.start, position, ..glyph.clone() })
         });
         ShapedRun { font_id: run.font_id, glyphs: glyphs.collect() }
     };
     LineLayout { runs: layout.runs.iter().map(&mut kept).collect(), width: layout.width - dropped, len: range.len(), ..*layout }
 }
 
-fn spaced(layout: &LineLayout, kern: Pixels) -> LineLayout {
+fn spaced(layout: &LineLayout, text: &str, kern: Pixels) -> LineLayout {
+    let start_of = letter_starts(text);
     let mut letter = None;
     let mut letters = 0;
     let mut space = |run: &ShapedRun| ShapedRun {
         font_id: run.font_id,
         glyphs: run.glyphs.iter().map(|glyph| {
-            letters += usize::from(letter.replace(glyph.index) != Some(glyph.index));
+            let start = start_of(glyph.index);
+            letters += usize::from(letter.replace(start) != Some(start));
             let position = point(glyph.position.x + kern * (letters - 1), glyph.position.y);
             ShapedGlyph { position, ..glyph.clone() }
         }).collect(),
@@ -591,7 +656,7 @@ impl Line {
                 }
             }
         }
-        let pad = max_size * 2.0;
+        let pad = max_size * REACH;
         Self {
             row,
             width,
@@ -659,24 +724,28 @@ impl Line {
 
     fn x(&self, index: usize) -> f32 {
         for s in &self.segments {
-            if index >= s.start + s.len {
-                continue;
+            if index < s.start + s.len {
+                return s.x + s.offset(index.saturating_sub(s.start));
             }
-            if index <= s.start {
-                return s.x;
-            }
-            return s.x + s.offset(index - s.start);
         }
-        self.segments.last().map_or(0., |s| s.x + s.width)
+        self.segments.last().map_or(0., |s| s.x + s.offset(s.len))
     }
 
     fn index(&self, x: f32) -> usize {
+        let after = self.segments.last().is_none_or(|s| x >= s.x + s.width);
+        if after || x < 0. {
+            let Range { start, end } = self.row.range;
+            return if after == (self.x(start) > self.x(end)) { start } else { end };
+        }
         for s in &self.segments {
             if x < s.x + s.width {
                 let local = x - s.x;
                 let Some(layout) = &s.layout else {
                     return if local * 2. < s.width { s.start } else { s.start + s.len };
                 };
+                if !s.clusters.is_empty() {
+                    return s.start + s.nearest(local).min(s.len);
+                }
                 let index = layout.index_for_x(px(local)).and_then(|glyph| s.ligature(glyph + 1)).map(|ligature| ligature.index(local));
                 return s.start + index.unwrap_or_else(|| layout.closest_index_for_x(px(local))).min(s.len);
             }
@@ -708,8 +777,21 @@ impl Ligature {
 
 impl Segment {
     fn offset(&self, index: usize) -> f32 {
-        let Some(layout) = &self.layout else { return 0. };
+        if let Some(cluster) = self.clusters.get(self.clusters.partition_point(|c| c.index <= index).saturating_sub(1)) {
+            return if (index >= self.len) == cluster.backward { cluster.left } else { cluster.right };
+        }
+        if index >= self.len {
+            return self.width;
+        }
+        let Some(layout) = self.layout.as_ref().filter(|_| index > 0) else { return 0. };
         self.ligature(index).map_or_else(|| layout.x_for_index(index).into(), |ligature| ligature.x(index))
+    }
+
+    fn nearest(&self, x: f32) -> usize {
+        let away = |c: &Cluster| (c.left - x).max(x - c.right).max(0.);
+        let Some((at, cluster)) = self.clusters.iter().enumerate().min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b))) else { return 0 };
+        let begins = (x < (cluster.left + cluster.right) / 2.) != cluster.backward;
+        if begins { cluster.index } else { self.clusters.get(at + 1).map_or(self.len, |next| next.index) }
     }
 
     fn ligature(&self, index: usize) -> Option<Ligature> {
@@ -837,6 +919,14 @@ impl Block {
     }
 }
 
+const REACH: f32 = 2.;
+
+fn boxed([left, top, right, bottom]: [f32; 4], x: f32, baseline: f32, scale: f32) -> Bounds<Pixels> {
+    let at = |v: f32, w: f32| point(px(x + v * scale), px(baseline + w * scale));
+    let (a, b) = (at(left, top), at(right, bottom));
+    Bounds::from_corners(a.min(&b), a.max(&b))
+}
+
 pub enum Mark {
     Rect(Bounds<Pixels>, Hsla),
     Glyph { origin: [f32; 2], font_id: FontId, glyph_id: GlyphId, size: Pixels, color: Hsla },
@@ -885,29 +975,32 @@ impl Block {
         Some(marks)
     }
 
+    fn drawn_line(&self, line: usize) -> Option<(&Line, &[Segment])> {
+        self.drawing(line).map(|(line, segments, _)| (line, segments)).filter(|(_, segments)| segments.iter().any(|s| s.layout.is_some()))
+    }
+
+    pub fn area(&self, line: usize, x: f32, baseline: f32, scale: f32) -> Option<Bounds<Pixels>> {
+        let (line, _) = self.drawn_line(line)?;
+        let (top, bottom) = (line.reach_top.min(-self.ascent * 1.5), line.reach_bottom.max(self.descent * 1.5));
+        Some(boxed([line.reach_left, top, line.reach_right, bottom], x, baseline, scale))
+    }
+
+    pub fn ink(&self, line: usize, x: f32, baseline: f32, scale: f32) -> Option<Bounds<Pixels>> {
+        let (line, segments) = self.drawn_line(line)?;
+        let side = segments.iter().flat_map(|s| &s.styles).map(|(_, style)| style.size).fold(0., f32::max);
+        let pad = REACH * side;
+        Some(boxed([line.reach_left + pad, line.reach_top + pad - side, line.reach_right - pad, line.reach_bottom - pad + 0.3 * side], x, baseline, scale))
+    }
+
     pub fn paint(&self, line: usize, x: f32, baseline: f32, scale: f32, opacity: f32, ink: Option<Hsla>, window: &mut Window) {
         if !(opacity > 0.) {
             return;
         }
-        let Some((line, segments, part)) = self.drawing(line) else { return };
-        if !segments.iter().any(|s| s.layout.is_some()) {
+        let (Some(area), Some((_, segments, part))) = (self.area(line, x, baseline, scale), self.drawing(line)) else { return };
+        if !area.intersects(&window.content_mask().bounds) {
             return;
         }
-        let (left_a, left_b) = (x + line.reach_left * scale, x + line.reach_right * scale);
-        let (left, right) = (left_a.min(left_b), left_a.max(left_b));
-        let (top_a, top_b) = (
-            baseline + line.reach_top.min(-self.ascent * 1.5) * scale,
-            baseline + line.reach_bottom.max(self.descent * 1.5) * scale,
-        );
-        let (top, bottom) = (top_a.min(top_b), top_a.max(top_b));
-        let mask = window.content_mask().bounds;
-        if right <= f32::from(mask.left())
-            || left >= f32::from(mask.right())
-            || bottom <= f32::from(mask.top())
-            || top >= f32::from(mask.bottom())
-        {
-            return;
-        }
+        let device = window.scale_factor();
         window.paint_layer(|window| {
             for s in segments {
                 let Some(layout) = &s.layout else { continue };
@@ -939,9 +1032,9 @@ impl Block {
                         let side = px(style.size * scale);
                         let color = ink.unwrap_or(style.color).opacity(opacity);
                         let result = if !glyph.is_emoji {
-                            window.paint_glyph(origin, run.font_id, glyph.id, side, color)
+                            window.paint_glyph(spot(origin, side, device), run.font_id, glyph.id, side, color)
                         } else if color.a > 0. {
-                            window.paint_emoji(origin, run.font_id, glyph.id, side)
+                            window.with_element_opacity(Some(color.a), |window| window.paint_emoji(emoji_spot(origin, device), run.font_id, glyph.id, side))
                         } else {
                             Ok(())
                         };
@@ -953,6 +1046,30 @@ impl Block {
             }
         });
     }
+}
+
+#[cfg(target_os = "macos")]
+fn spot(origin: Point<Pixels>, size: Pixels, device: f32) -> Point<Pixels> {
+    const BIAS: f32 = 1. / 1024.;
+    let steps = (100. / 3. / (f32::from(size) * device).max(1.)).floor().min(4.) + 1.;
+    let x = ((f32::from(origin.x) * device + BIAS) * steps).floor() / steps;
+    point(px(x / device), px((f32::from(origin.y) * device - BIAS).ceil() / device))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spot(origin: Point<Pixels>, _: Pixels, _: f32) -> Point<Pixels> {
+    origin
+}
+
+#[cfg(target_os = "macos")]
+fn emoji_spot(origin: Point<Pixels>, device: f32) -> Point<Pixels> {
+    let whole = |v: Pixels| px((f32::from(v) * device + 0.5).floor() / device);
+    point(whole(origin.x), whole(origin.y))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn emoji_spot(origin: Point<Pixels>, _: f32) -> Point<Pixels> {
+    origin
 }
 
 #[ffi_export]
@@ -983,9 +1100,12 @@ fn text_style(family: char_p::Ref<'_>, size: f32, weight: f32, flags: u32, color
         face.style = FontStyle::Italic;
     }
     let kern = finite(kern);
-    let features = [("tnum", 1, flags & 8 != 0), ("liga", 0, kern != 0.), ("clig", 0, kern != 0.)];
-    let chosen = features.into_iter().filter(|(_, _, chosen)| *chosen);
-    face.features = FontFeatures::new(chosen.filter_map(|(tag, value, _)| Some((tag.parse().ok()?, value))));
+    face.features = STATE.with_borrow(|s| {
+        let features = [("tnum", 1, flags & 8 != 0), ("liga", 0, kern != 0.), ("clig", 0, kern != 0.)];
+        let chosen = features.into_iter().filter(|(_, _, chosen)| *chosen).map(|(tag, value, _)| (tag, value));
+        let named = s.features.get(&(flags >> 16)).into_iter().flatten().map(|tag| (tag.as_str(), 1));
+        FontFeatures::new(chosen.chain(named).filter_map(|(tag, value)| Some((tag.parse().ok()?, value))))
+    });
     Style {
         font: face,
         size: finite(size).clamp(1., 400.),
@@ -1212,6 +1332,12 @@ pub fn loom_text_breaks(text: char_p::Ref<'_>) -> u32 {
 #[ffi_export]
 pub fn loom_text_break(index: u32) -> u32 {
     STATE.with_borrow(|s| s.breaks.get(index as usize).copied().unwrap_or_default())
+}
+
+#[ffi_export]
+pub fn loom_text_features(set: u32, tags: char_p::Ref<'_>) {
+    let tags = tags.to_str().split(',').map(str::to_owned).collect();
+    STATE.with_borrow_mut(|s| s.features.insert(set, tags));
 }
 
 #[ffi_export]
@@ -1539,6 +1665,42 @@ mod tests {
     }
 
     #[test]
+    fn the_caret_stands_where_a_right_to_left_character_begins() {
+        let (system, text) = (system(), "שלום");
+        for kern in [0., 1.5] {
+            let line = Shaper { system: &system, text, spans: &[Span { range: 0..text.len(), style: style(400., kern) }] }.shape(0..text.len());
+            let places: Vec<f32> = text.char_indices().map(|(i, _)| i).chain([text.len()]).map(|i| line.x(i)).collect();
+            assert!((places[0] - line.width).abs() < 1. && places[4].abs() < 1., "{places:?} in {}", line.width);
+            assert!(places.windows(2).all(|pair| pair[1] < pair[0]), "{places:?}");
+            for (i, (byte, _)) in text.char_indices().enumerate() {
+                assert_eq!(line.index((places[i] * 3. + places[i + 1]) / 4.), byte);
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_of_two_directions_has_a_caret_for_each_part() {
+        let system = system();
+        let shape = |text: &str| Shaper { system: &system, text, spans: &[Span { range: 0..text.len(), style: style(400., 0.) }] }.shape(0..text.len());
+        let line = shape("שלום abc");
+        assert!((line.x(0) - line.width).abs() < 1.);
+        assert!(line.x(9) < 1. && line.x(9) < line.x(10) && line.x(10) < line.x(11) && line.x(11) < line.x(12));
+        assert_eq!((line.index(1.), line.index(line.width - 1.)), (9, 0));
+        let line = shape("abc שלום");
+        assert_eq!(line.x(0), 0.);
+        assert!(line.x(4) > line.x(12) && line.x(12) > line.x(3));
+    }
+
+    #[test]
+    fn a_point_beside_a_line_is_at_the_end_that_is_drawn_there() {
+        let system = system();
+        for (text, left, right) in [("abc", 0, 3), ("שלום", 8, 0), ("שלום abc", 12, 0), ("abc שלום", 0, 12)] {
+            let line = Shaper { system: &system, text, spans: &[Span { range: 0..text.len(), style: style(400., 0.) }] }.shape(0..text.len());
+            assert_eq!((line.index(-1.), line.index(line.width + 1.)), (left, right), "{text}");
+        }
+    }
+
+    #[test]
     fn a_text_keeps_its_layout_when_a_highlight_moves() {
         let system = system();
         for text in ["Mara met Ty and the office staff at the station", "Привет, встреча на станции", "مرحبا بالعالم"] {
@@ -1699,6 +1861,27 @@ mod tests {
     }
 
     #[test]
+    fn the_context_after_a_cut_has_two_letters_of_the_same_style() {
+        let system = system();
+        let text = "عَليكم";
+        let cut = "عَ".len();
+        let split = "عَل".len();
+        for (weight, expected) in [(400., "لي"), (700., "ل")] {
+            let spans = [
+                Span { range: 0..split, style: style(400., 0.) },
+                Span { range: split..text.len(), style: style(weight, 0.) },
+            ];
+            let shaper = Shaper { system: &system, text, spans: &spans };
+            assert_eq!(shaper.letter_after(cut), expected);
+        }
+        let text = "بم\u{64f}حـ";
+        let spans = [Span { range: 0..text.len(), style: style(400., 0.) }];
+        let shaper = Shaper { system: &system, text, spans: &spans };
+        assert_eq!(shaper.letter_after("ب".len()), "م\u{64f}ح");
+        assert_eq!(shaper.letter_after(text.len()), "");
+    }
+
+    #[test]
     fn vowel_marks_do_not_hide_a_font_change_in_the_joining_context() {
         let system = system();
         let text = "سَلا";
@@ -1757,6 +1940,23 @@ mod tests {
                 assert_eq!(line.index(left + (right - left) * 0.75), letter[1], "{text}");
             }
         }
+    }
+
+    #[test]
+    fn a_face_takes_the_features_of_its_set() {
+        let system = bundled();
+        system.add_fonts(vec![include_bytes!("../../fonts/IBMPlexSans-Regular.ttf").as_slice().into()]).unwrap();
+        install(system);
+        loom_text_features(1, c"ss01".into());
+        loom_text_features(2, c"none,sups".into());
+        let width = |text: &std::ffi::CStr, set: u32| -> f32 {
+            let count = loom_text_shape(text.into(), c"IBM Plex Sans".into(), 20., 400., set << 16, 0.);
+            (0..count).map(|index| loom_text_cluster(index).advance).sum()
+        };
+        assert!(width(c"aa", 1) > width(c"aa", 0) + 1.);
+        assert!(width(c"12", 2) < width(c"12", 0) - 5.);
+        assert_eq!(width(c"12", 1), width(c"12", 0));
+        assert_eq!(width(c"12", 3), width(c"12", 0));
     }
 
     #[test]
@@ -1967,9 +2167,9 @@ mod painted_emoji_tests {
                         let origin = point(px(x + gx), px(baseline + f32::from(glyph.position.y)));
                         let side = px(style.size);
                         let result = if !glyph.is_emoji {
-                            window.paint_glyph(origin, run.font_id, glyph.id, side, style.color)
+                            window.paint_glyph(spot(origin, side, window.scale_factor()), run.font_id, glyph.id, side, style.color)
                         } else if style.color.a > 0. {
-                            window.paint_emoji(origin, run.font_id, glyph.id, side)
+                            window.paint_emoji(emoji_spot(origin, window.scale_factor()), run.font_id, glyph.id, side)
                         } else {
                             Ok(())
                         };

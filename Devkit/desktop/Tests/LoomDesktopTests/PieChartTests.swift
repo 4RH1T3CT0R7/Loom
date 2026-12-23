@@ -83,6 +83,32 @@ final class PieChartTests: XCTestCase {
         XCTAssertFalse(chart.isMoving(at: 4))
     }
 
+    func testParticlesStandStillInAnInactiveWindow() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data(#"<svg viewBox="0 0 40 40" width="40" height="40"><circle cx="20" cy="20" r="20"/></svg>"#.utf8).write(to: folder.appendingPathComponent("star.svg"))
+        let file = folder.appendingPathComponent("pie.loom")
+        try Data(#"PieChart([["id": "a", "count": 3, "color": "red", "particle": "star"], ["id": "b", "count": 1, "color": "blue"]], text: "4").frame(width: 300, height: 200)"#.utf8).write(to: file)
+        let screen = try Screen(Options([file.path, "--icons", folder.path]))
+        var isActive = true
+        screen.painter.glass.keyWindow = { isActive }
+        settle(screen)
+        let chart = PieChart.of(try XCTUnwrap(screen.runtime.root.firstPie))
+        XCTAssertEqual(screen.painter.wake, 1.0 / 60)
+        let moving = chart.drift
+        screen.frame(size, scale: 2, time: 4.5)
+        XCTAssertNotEqual(chart.drift, moving)
+        isActive = false
+        screen.frame(size, scale: 2, time: 5)
+        XCTAssertNil(screen.painter.wake)
+        isActive = true
+        screen.frame(size, scale: 2, time: 65)
+        XCTAssertEqual(screen.painter.wake, 1.0 / 60)
+        var drift = chart.drift
+        XCTAssertEqual(drift.time(at: 65, runs: true), 4.5, accuracy: 0.001)
+    }
+
     func testAClickPicksTheSliceAndHidesItsBadge() throws {
         let (screen, element) = try open(), chart = PieChart.of(element)
         settle(screen)
@@ -110,6 +136,47 @@ final class PieChartTests: XCTestCase {
         screen.down(p, button: 0, clicks: 1, modifiers: 0)
         screen.up(p, button: 0, clicks: 1, modifiers: 0)
         XCTAssertEqual(picked, ["why"])
+    }
+
+    private func total(_ text: String, side: CGFloat = 200) throws -> (line: PieChartTotal<TextBlock>, limit: CGFloat) {
+        prepareDesktopText()
+        let screen = try Screen(document: LoomCompiler.compile("""
+        ZStack { PieChart([["id": "a", "count": 1, "color": "#FF3B30"]], text: "\(text)").frame(width: \(side), height: \(side)) }
+        """), title: "", size: size, state: [:])
+        screen.frame(size, scale: 2, time: 0)
+        let chart = PieChart.of(try XCTUnwrap(screen.runtime.root.firstPie))
+        return (chart.fittedTotal(screen.type), chart.layout.innerRadius * 2)
+    }
+
+    func testTheTotalFitsTheHoleOfTheRing() throws {
+        let short = try total("7 GB")
+        XCTAssertEqual(short.line.fontSize, 15)
+        XCTAssertEqual(short.line.cells.map(\.text), ["7", " ", "G", "B"])
+        XCTAssertEqual(short.line.cells[1].advance, 4)
+        let digits = try total("111").line, wide = try total("000").line
+        XCTAssertEqual(digits.size.width, wide.size.width)
+        let long = try total("123,456 files", side: 100)
+        XCTAssertLessThan(long.line.fontSize, 15)
+        XCTAssertLessThanOrEqual(long.line.size.width, long.limit)
+        let endless = try total(String(repeating: "W", count: 60), side: 60)
+        XCTAssertLessThan(endless.line.fontSize, 6)
+    }
+
+    func testTheTotalRollsFromTheDigitsThatWereShown() throws {
+        prepareDesktopText()
+        let (screen, element) = try open(), chart = PieChart.of(element)
+        settle(screen)
+        XCTAssertNil(chart.roll)
+        let before = chart.fittedTotal(screen.type)
+        screen.send("more")
+        screen.frame(size, scale: 2, time: 4.05)
+        let after = chart.fittedTotal(screen.type)
+        XCTAssertEqual(after.cells.map(\.text), ["1", ".", "3", " ", "G", "B"])
+        let glyphs = try XCTUnwrap(chart.roll).glyphs(at: 4.05).filter { $0.text == "1" }
+        XCTAssertEqual(glyphs.map(\.x).first ?? -1, Double(after.cells[0].x), accuracy: 0.01)
+        XCTAssertEqual(before.cells[0].x, after.cells[0].x)
+        settle(screen, from: 4.05, to: 6)
+        XCTAssertNil(chart.roll)
     }
 
     func testShadeDarkensBothEdgesOfTheRing() {

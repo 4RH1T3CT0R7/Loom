@@ -56,6 +56,9 @@ struct Face: Hashable {
     var size: Double
     var weight: Double
     var tabular = false
+    var features: UInt16 = 0
+
+    var flags: UInt32 { UInt32(features) << 16 | (tabular ? 8 : 0) }
 }
 
 enum SystemTheme {
@@ -165,8 +168,8 @@ struct Palette {
     #endif
 
     #if os(macOS)
-    static let monospaced = "Menlo"
-    static let serif = "Times New Roman"
+    static let monospaced = ".AppleSystemUIFontMonospaced"
+    static let serif = ".AppleSystemUIFontSerif"
     static let rounded = ".AppleSystemUIFontRounded"
     #elseif os(Windows)
     static let monospaced = "Consolas"
@@ -195,7 +198,8 @@ struct Palette {
     func face(_ spec: FontSpec) -> Face {
         let style = LoomThemeFonts.style(for: spec, in: fonts)
         var face = Face(family: Self.system, size: Double(style.size), weight: Self.weight(style.weight))
-        face.tabular = spec.digits == true || spec.features?.contains("tnum") == true
+        face.tabular = spec.digits == true
+        face.features = spec.featureSet
         if spec.monospaced == true || spec.designName == "monospaced" {
             face.family = Self.monospaced
         } else if spec.designName == "serif" {

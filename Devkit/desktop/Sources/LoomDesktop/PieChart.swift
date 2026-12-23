@@ -36,6 +36,7 @@ final class PieChart {
     private(set) var bubble: (badge: Value, origin: CGPoint)?
     private(set) var fade = PieChartFade()
     private(set) var roll: LoomCounterRoll?
+    var drift = PieChartDrift()
     private var countUp = PieChartCountUp()
     private var hover = PieChartHover()
     private var size = CGSize.zero
@@ -43,6 +44,7 @@ final class PieChart {
     private var dismissed: CGPoint?
     private var pointer: CGPoint?
     private var label: (text: String, line: LoomCounterRoll.Line?)?
+    private var totalText: (text: String, limit: CGFloat, generation: Int, line: PieChartTotal<TextBlock>)?
 
     static func of(_ e: Element) -> PieChart {
         let chart = e.renderObject as? PieChart ?? PieChart()
@@ -107,6 +109,22 @@ final class PieChart {
         countUp.isRunning || hover.isRunning(at: time) || fade.isRunning(at: time) || roll != nil
     }
 
+    func fittedTotal(_ type: Typesetter) -> PieChartTotal<TextBlock> {
+        let text = model.text, limit = layout.innerRadius * 2
+        if let known = totalText, known.text == text, known.limit == limit, known.generation == type.generation { return known.line }
+        let ink = Ink(0, 0, 0)
+        let line = PieChartTotal<TextBlock>.fitting(limit) { size, width in
+            let face = Painter.pieFace(Double(size))
+            let digits = (0...9).map { type.line("\($0)", face, ink).size.width.rounded(.up) }.max() ?? 0
+            return PieChartTotal(text, fontSize: size, width: width, digitWidth: digits, height: type.line("0", face, ink).size.height) { character, room in
+                let block = type.line(character, face, ink, width: Double(max(0, room)))
+                return (block, block.size.width.rounded(.up))
+            }
+        }
+        totalText = (text, limit, type.generation, line)
+        return line
+    }
+
     func show(_ text: String, _ line: LoomCounterRoll.Line?, still: Bool, at time: Double) {
         defer { label = (text, line) }
         if roll?.isRunning(at: time) == false || still { roll = nil }
@@ -125,11 +143,13 @@ extension Painter {
     func pieChart(_ e: Element, _ c: Canvas, _ bounds: CGRect) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let chart = PieChart.of(e)
-        chart.update(e, palette, type.generation, size: bounds.size, pointer: hovered === e ? chartPointer : nil, still: reducesMotion, at: time)
+        chart.update(e, palette, type.generation, size: bounds.size, pointer: hovered === e ? chartPointer : nil, still: reducesMotion || isFixture, at: time)
         let layout = chart.layout, model = chart.model, moved = c.moved(Double(layout.chartFrame.minX), Double(layout.chartFrame.minY), opacity: 1)
         for sector in chart.sectors { slice(sector, model, layout, moved) }
+        let drifts = !reducesMotion && glass.keyWindow() && model.items.contains { $0.particle.flatMap(images.art) != nil }, drifted = reducesMotion ? 0 : chart.drift.time(at: time, runs: drifts)
+        if drifts { again(1.0 / 60) }
         for sector in chart.sectors {
-            if let name = model.items[sector.index].particle { drift(name, in: sector, layout, moved) }
+            if let name = model.items[sector.index].particle { drift(name, in: sector, layout, moved, at: drifted) }
             guard let text = layout.percentage(sector.count, total: chart.total) else { continue }
             let (size, center) = layout.label(sector.middle, sector.radius), block = type.line(text, Self.pieFace(Double(size)), model.labelColor ?? Ink(1, 1, 1))
             moved.text(block, x: Double(center.x - block.size.width / 2), y: Double(center.y - block.size.height / 2), width: Double(block.size.width), align: .start)
@@ -139,7 +159,7 @@ extension Painter {
         if chart.isMoving(at: time) { again(1.0 / 60) }
     }
 
-    private static func pieFace(_ size: Double) -> Face { Face(family: Palette.rounded, size: size, weight: Palette.weight("bold")) }
+    static func pieFace(_ size: Double) -> Face { Face(family: Palette.rounded, size: size, weight: Palette.weight("bold")) }
 
     private func slice(_ sector: PieChartSector, _ model: PieChart.Model, _ layout: PieChartLayout, _ c: Canvas) {
         let x = Double(layout.center.x), y = Double(layout.center.y), start = Double(sector.start), end = Double(sector.end)
@@ -175,9 +195,9 @@ extension Painter {
         loom_path_stroke(packed, width, 0, 1)
     }
 
-    private func drift(_ name: String, in sector: PieChartSector, _ layout: PieChartLayout, _ c: Canvas) {
+    private func drift(_ name: String, in sector: PieChartSector, _ layout: PieChartLayout, _ c: Canvas, at now: Double) {
         guard let art = images.art(name), let base = images.size(name) else { return }
-        let turn = 2 * Double.pi / Double(PieChartParticles.instances), now = reducesMotion ? 0 : time
+        let turn = 2 * Double.pi / Double(PieChartParticles.instances)
         for copy in 0..<PieChartParticles.instances {
             for track in PieChartParticles.tracks {
                 let (life, distance) = track.at(now + PieChartParticles.lead - Double(copy) * PieChartParticles.delay)
@@ -195,34 +215,31 @@ extension Painter {
                 }
             }
         }
-        if !reducesMotion { again(1.0 / 60) }
     }
 
     private func sum(_ chart: PieChart, _ e: Element, _ c: Canvas, _ bounds: CGRect) {
-        let text = chart.model.text, ink = chart.model.textColor ?? palette.ink(nil, "text"), limit = chart.layout.innerRadius * 2
-        var size = 15.0, block = type.line(text, Self.pieFace(size), ink)
-        while block.size.width > limit, size > 1 {
-            size -= 1
-            block = type.line(text, Self.pieFace(size), ink)
+        let text = chart.model.text, ink = chart.model.textColor ?? palette.ink(nil, "text"), total = chart.fittedTotal(type)
+        let origin = CGPoint(x: ((bounds.width - total.size.width) / 2).rounded(), y: ((bounds.height - total.size.height) / 2).rounded())
+        let edges = total.cells.map { Double($0.x) } + [total.cells.last.map { Double($0.x + $0.advance) } ?? 0]
+        chart.show(text, LoomCounterRoll.Line(segments: total.segments, edges: edges, width: Double(total.size.width), origin: Double(origin.x)), still: reducesMotion, at: time)
+        guard let roll = chart.roll else {
+            for cell in total.cells {
+                c.text(cell.glyph, x: Double(origin.x + cell.x), y: Double(origin.y), width: Double(cell.advance), align: .start, tint: ink)
+            }
+            return
         }
-        let origin = CGPoint(x: ((bounds.width - block.size.width) / 2).rounded(), y: ((bounds.height - block.size.height) / 2).rounded())
-        let segments = LoomCounterText.segments(text, count: text)
-        let ends = segments.reduce(into: [0]) { $0.append($0[$0.count - 1] + $1.text.utf8.count) }
-        let line = type.edges(block, ends).flatMap { edges in edges.last.flatMap { LoomCounterRoll.Line(segments: segments, edges: edges, width: $0, origin: Double(origin.x)) } }
-        chart.show(text, line, still: reducesMotion, at: time)
-        guard !text.isEmpty || chart.roll != nil else { return }
-        let content = Typesetter.Content(spans: [Span(text: text, face: Self.pieFace(size), ink: ink)], marks: [], tint: ink)
-        let placed = Typesetter.Placed(content: content, block: block, align: .start, width: Double(block.size.width), origin: origin)
-        guard let roll = chart.roll else { return draw(placed, e, c) }
+        let face = Self.pieFace(Double(total.fontSize)), content = Typesetter.Content(spans: [Span(text: "0", face: face, ink: ink)], marks: [], tint: ink)
+        let placed = Typesetter.Placed(content: content, block: type.line("0", face, Ink(0, 0, 0)), align: .start, width: Double(total.size.width), origin: origin)
         for glyph in roll.glyphs(at: time) where glyph.pose.opacity > 0 { draw(glyph, of: placed, c) }
     }
 
     private func badge(_ value: Value, at center: CGPoint, _ e: Element, _ c: Canvas) {
         guard c.alpha > 0, let placed = type.badge(value) else { return }
-        let size = CGSize(width: placed.block.size.width.rounded(.up) + 16, height: placed.block.size.height.rounded(.up) + 10)
-        let box = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
-        c.fill(box, Radii(10).clamped(size), palette.ink(nil, "card").faded(0.95))
-        draw(placed, e, c.moved(Double(box.minX) + 8, Double(box.minY) + 5, opacity: 1))
+        let bubble = PieChartBubble(label: PieChartBubble.label(width: placed.block.size.width, lineHeight: placed.block.size.height))
+        let box = bubble.frame(centeredAt: center), radii = Radii(Double(PieChartBubble.cornerRadius)).clamped(bubble.size)
+        let look = Backdrop(.record(["material": .string("window"), "tint": .string(PieChartBubble.tint.string)]), palette)
+        if look.map({ c.backdrop($0, box, radii) }) != true { c.fill(box, radii, palette.ink(nil, "card").faded(0.95)) }
+        draw(placed, e, c.moved(Double(box.minX + bubble.textPosition.x), Double(box.minY + bubble.textPosition.y), opacity: 1))
     }
 }
 

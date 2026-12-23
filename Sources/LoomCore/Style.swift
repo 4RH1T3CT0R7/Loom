@@ -207,8 +207,23 @@ public enum ColorRef: Hashable {
         c.reduce(UInt32(0)) { $0 << 8 | UInt32((Swift.max(0, Swift.min(1, $1)) * 255).rounded()) }
     }
 
+    @inline(__always)
+    private static func packByte(_ v: Double) -> UInt32 {
+        UInt32((Swift.max(0, Swift.min(1, v)) * 255).rounded())
+    }
+
     static func mixedRGBA(_ a: UInt32, _ b: UInt32, _ t: Double) -> UInt32 {
-        packed(mixedComponents(components(a), components(b), t))
+        let a3 = Double(a & 0xff) / 255
+        let b3 = Double(b & 0xff) / 255
+        let alpha = a3 + (b3 - a3) * t
+        guard alpha > 0 else { return 0 }
+        let a0 = Double(a >> 24) / 255, b0 = Double(b >> 24) / 255
+        let a1 = Double((a >> 16) & 0xff) / 255, b1 = Double((b >> 16) & 0xff) / 255
+        let a2 = Double((a >> 8) & 0xff) / 255, b2 = Double((b >> 8) & 0xff) / 255
+        let r = (a0 * a3 + (b0 * b3 - a0 * a3) * t) / alpha
+        let g = (a1 * a3 + (b1 * b3 - a1 * a3) * t) / alpha
+        let bl = (a2 * a3 + (b2 * b3 - a2 * a3) * t) / alpha
+        return (packByte(r) << 24) | (packByte(g) << 16) | (packByte(bl) << 8) | packByte(alpha)
     }
 
     public static func scaledBrightness(_ c: [Double], _ k: Double) -> [Double] {
@@ -219,7 +234,13 @@ public enum ColorRef: Hashable {
     }
 
     static func scaledBrightness(_ v: UInt32, _ k: Double) -> UInt32 {
-        packed(scaledBrightness(components(v), k))
+        let r = Double(v >> 24) / 255
+        let g = Double((v >> 16) & 0xff) / 255
+        let b = Double((v >> 8) & 0xff) / 255
+        let value = Swift.max(r, g, b)
+        guard value > 0 else { return v }
+        let ratio = Swift.min(1, value * k) / value
+        return (packByte(r * ratio) << 24) | (packByte(g * ratio) << 16) | (packByte(b * ratio) << 8) | (v & 0xff)
     }
 
     init?(base: Substring) {
@@ -559,6 +580,7 @@ private func mutateStyleBox<Box: StyleValueBox>(_ box: inout Box?, _ body: (inou
     var onDisappear: Int32? = nil
     var flightSource: String = ""
     var flightTarget: Value = .null
+    var rowPin: Value = .null
     var onFlight: Int32? = nil
     var embedState: Value = .null
     var symbol: Value = .null
@@ -2463,6 +2485,11 @@ public struct Style: Hashable {
         get { rare?.v.flightTarget ?? .null }
         set { mutateRare { $0.flightTarget = newValue } }
     }
+
+    public var rowPin: Value {
+        get { rare?.v.rowPin ?? .null }
+        set { mutateRare { $0.rowPin = newValue } }
+    }
     public var onFlight: Int32? {
         get { rare?.v.onFlight }
         set { mutateRare { $0.onFlight = newValue } }
@@ -2807,7 +2834,7 @@ public struct Style: Hashable {
     public var needsLayer: Bool {
         if background != nil || opacity < 1 || clip { return true }
         guard let b = rare else { return false }
-        if flightTargetId != nil { return true }
+        if flightTargetId != nil || b.v.rowPin != .null { return true }
         if b.v.borderWidth > 0 || b.v.shadow > 0 || b.v.scale != 1 || b.v.scaleX != 1 || b.v.scaleY != 1 || b.v.rotation != 0 || b.v.offsetX != 0 || b.v.offsetY != 0 || b.v.animation > 0 { return true }
         if let i = b.v.interact, i.v.pressColor != nil || i.v.hoverColor != nil || i.v.ripple != nil || i.v.pressScale != 1 { return true }
         if let m = b.v.motion, m.v.colorCurve != nil || (!m.v.transition.isEmpty && m.v.transition != "none") || m.v.keyframes != nil || !m.v.matchedGeometry.isEmpty || m.v.zIndex != 0 { return true }
@@ -3326,6 +3353,7 @@ public struct Style: Hashable {
         case .onAppear, .onDisappear, .onFlight: break
         case .flightSource: flightSource = v.text
         case .flightTarget: flightTarget = v
+        case .rowPin: rowPin = v
         case .embedState: embedState = v
         case .symbol: symbol = v
         case .changeOf, .onChangeOf: break

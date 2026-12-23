@@ -1,6 +1,12 @@
 #include "loom_host.h"
 
 #ifdef __ANDROID__
+void loom_specks(LoomSpecks specks) {
+    for (size_t i = 0; i < specks.length; i++) {
+        LoomSpeck speck = specks.data[i];
+        loom_quad(speck.x, speck.y, speck.w, speck.h, 0, 0, 0, 0, speck.color, 0, 0);
+    }
+}
 void loom_shadow(float x, float y, float w, float h, float tl, float tr, float br, float bl, float dx, float dy, float blur, float spread, bool inset, uint32_t color) { }
 void loom_cursor(uint32_t kind) { }
 void loom_blend(uint32_t mode, bool linear) { }
@@ -14,16 +20,25 @@ uint32_t loom_image_open(const char *_Nonnull path) { return 0; }
 uint32_t loom_image_state(uint32_t id) { return 0; }
 uint32_t loom_image_width(uint32_t id) { return 0; }
 uint32_t loom_image_height(uint32_t id) { return 0; }
+double loom_image_frame_start(uint32_t id, uint32_t index) { return 0; }
 double loom_image_duration(uint32_t id) { return 0; }
+bool loom_image_read(uint32_t id, LoomMaskBuffer bgra) { return 0; }
+uint32_t loom_image_from(LoomPixels bgra, uint32_t width) { return 0; }
 bool loom_image_paint(uint32_t id, double time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, uint32_t tint, float opacity) { return 0; }
 bool loom_image_blur(uint32_t id, double time, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float vx, float vy, float vw, float vh, float tl, float tr, float br, float bl, float sigma, uint32_t tint, float opacity) { return 0; }
 bool loom_pattern_paint(uint32_t id, uint32_t mode, bool linear, float x, float y, float w, float h, float tx, float ty, float tw, float th, uint32_t columns, float tl, float tr, float br, float bl, float opacity) { return 0; }
 bool loom_backdrop(float x, float y, float w, float h, float tl, float tr, float br, float bl, LoomBackdrop look, LoomLevels levels) { return 0; }
 void loom_blur_begin(void) { }
 bool loom_blur_end(float sigma) { return 0; }
+void loom_round_begin(void) { }
+void loom_round_end(float x, float y, float w, float h, float tl, float tr, float br, float bl, bool smooth) { }
+bool loom_fade_begin(void) { return 0; }
+bool loom_fade_end(float opacity) { return 0; }
+void loom_shade_begin(void) { }
+bool loom_shade_end(float dx, float dy, float sigma, uint32_t color) { return 0; }
 bool loom_turn_begin(void) { return 0; }
 void loom_turn_clip(float x, float y, float w, float h, float tl, float tr, float br, float bl) { }
-bool loom_turn_end(float a, float b, float c, float d, float tx, float ty) { return 0; }
+bool loom_turn_end(float a, float b, float c, float d, float tx, float ty, float opacity) { return 0; }
 void loom_bend_begin(void) { }
 bool loom_bend_end(float height, float fade, float above, LoomBendValues geometry, LoomBendValues alphas) { return 0; }
 bool loom_pixels_paint(LoomPixels bgra, uint32_t width, float x, float y, float w, float h, float ix, float iy, float iw, float ih, float tl, float tr, float br, float bl, float opacity) { return 0; }

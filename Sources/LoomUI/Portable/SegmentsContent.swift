@@ -27,10 +27,6 @@ struct LoomSegmentsContent<Ink: Equatable> {
         names.contains { !$0.isEmpty } ? names : []
     }
 
-    static func tintAlpha(tinted: Bool, dark: Bool) -> CGFloat {
-        tinted ? 0.15 : dark ? 0.1 : 0.075
-    }
-
     mutating func forgetDecorations() {
         icons = []
         options = .null
@@ -68,16 +64,5 @@ struct LoomSegmentIconLoad {
 
     mutating func cancel() {
         generation += 1
-    }
-}
-
-enum LoomSegmentIcons {
-    static func reuse(_ current: [String], for wanted: [String]) -> (kept: [Int?], unused: [Int]) {
-        var unused = Array(current.indices)
-        let kept = wanted.map { name -> Int? in
-            guard let place = unused.firstIndex(where: { current[$0] == name }) else { return nil }
-            return unused.remove(at: place)
-        }
-        return (kept, unused)
     }
 }
